@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+vendor/
+.pnpm-store/
+
+# Build outputs
+dist/
+.next/
+out/
+.turbo/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Logs & runtime
+*.log
+npm-debug.log*
+pnpm-debug.log*
+playwright-report/
+test-results/
+
+# OS
+.DS_Store

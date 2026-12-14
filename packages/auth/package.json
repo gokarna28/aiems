@@ -1,0 +1,51 @@
+{
+  "name": "@aiem/auth",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js",
+      "require": "./dist/client.cjs"
+    },
+    "./credentials": {
+      "types": "./dist/credentials.d.ts",
+      "import": "./dist/credentials.js",
+      "require": "./dist/credentials.cjs"
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "client": ["./dist/client.d.ts"],
+      "credentials": ["./dist/credentials.d.ts"]
+    }
+  },
+  "scripts": {
+    "build": "tsup src/index.ts src/client.ts src/credentials.ts --format esm,cjs --dts --clean --external react",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aiem/database": "workspace:*",
+    "@aiem/types": "workspace:*",
+    "better-auth": "^1.2.8"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "react": "^19.1.0",
+    "tsup": "^8.4.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}

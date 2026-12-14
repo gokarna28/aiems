@@ -1,0 +1,25 @@
+{
+  "name": "aiem-monorepo",
+  "private": true,
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "db:generate": "pnpm --filter @aiem/database db:generate",
+    "db:migrate": "pnpm --filter @aiem/database db:migrate",
+    "db:push": "pnpm --filter @aiem/database db:push",
+    "db:studio": "pnpm --filter @aiem/database db:studio"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "turbo": "^2.5.4",
+    "typescript": "^5.8.3"
+  }
+}
