@@ -9,17 +9,23 @@
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
-    "lint": "turbo run lint",
+    "lint": "eslint .",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "db:generate": "pnpm --filter @aiem/database db:generate",
     "db:migrate": "pnpm --filter @aiem/database db:migrate",
     "db:push": "pnpm --filter @aiem/database db:push",
-    "db:studio": "pnpm --filter @aiem/database db:studio"
+    "db:studio": "pnpm --filter @aiem/database db:studio",
+    "db:seed": "pnpm --filter @aiem/database db:seed"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@types/node": "^22.15.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
     "turbo": "^2.5.4",
-    "typescript": "^5.8.3"
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.75.0"
   }
 }

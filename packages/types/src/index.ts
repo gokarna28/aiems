@@ -1,5 +1,43 @@
 export type MemberRole = 'owner' | 'admin' | 'staff' | 'developer';
 
+export type PlatformRole =
+  | 'none'
+  | 'super_admin'
+  | 'admin'
+  | 'support_agent'
+  | 'technical_operator';
+
+export type AdminAccountStatus = 'active' | 'disabled';
+
+export type AdminPermission =
+  | 'overview:read'
+  | 'merchants:read'
+  | 'merchants:manage'
+  | 'stores:read'
+  | 'stores:manage'
+  | 'integration_requests:read'
+  | 'integration_requests:manage'
+  | 'subscriptions:read'
+  | 'subscriptions:manage'
+  | 'usage:read'
+  | 'support:read'
+  | 'support:manage'
+  | 'announcements:read'
+  | 'announcements:manage'
+  | 'team:read'
+  | 'team:manage'
+  | 'audit_logs:read'
+  | 'settings:read'
+  | 'settings:manage';
+
+export type MerchantRegistrationStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'active'
+  | 'suspended'
+  | 'deactivated';
+
 export interface TenantContext {
   userId: string;
   organizationId: string;
@@ -7,7 +45,21 @@ export interface TenantContext {
   storeId?: string;
 }
 
-export type StorePlatform = 'woocommerce' | 'shopify' | 'custom' | 'sandbox';
+export interface AdminContext {
+  userId: string;
+  email: string;
+  name: string;
+  platformRole: Exclude<PlatformRole, 'none'>;
+}
+
+export type StorePlatform =
+  | 'woocommerce'
+  | 'shopify'
+  | 'laravel'
+  | 'nextjs'
+  | 'custom'
+  | 'other'
+  | 'sandbox';
 
 export type StoreStatus =
   | 'pending'
@@ -55,7 +107,57 @@ export type ApprovalStatus =
   | 'executed'
   | 'failed';
 
-export type AuditActorType = 'user' | 'system' | 'ai' | 'api_key';
+export type AuditActorType = 'user' | 'admin' | 'system' | 'ai' | 'api_key';
+
+export type IntegrationRequestStatus =
+  | 'new'
+  | 'under_review'
+  | 'in_progress'
+  | 'waiting_for_merchant'
+  | 'completed'
+  | 'rejected';
+
+export type SubscriptionPlanCode =
+  | 'free'
+  | 'starter'
+  | 'professional'
+  | 'business'
+  | 'enterprise';
+
+export type SubscriptionStatus =
+  | 'trial'
+  | 'active'
+  | 'expired'
+  | 'cancelled';
+
+export interface PlanLimits {
+  maxStores: number;
+  monthlyAiUnits: number;
+  monthlyApiRequests: number;
+  maxUsers: number;
+  storageMb: number;
+  features: string[];
+}
+
+export type TicketPriority = 'low' | 'normal' | 'high' | 'urgent';
+
+export type TicketStatus =
+  | 'open'
+  | 'in_progress'
+  | 'waiting_for_response'
+  | 'resolved'
+  | 'closed';
+
+export type AnnouncementCategory = 'maintenance' | 'feature' | 'general';
+export type AnnouncementTargetScope = 'all' | 'selected';
+
+export interface PaginatedResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
 
 export const QUEUE_NAMES = {
   SYNC: 'sync',

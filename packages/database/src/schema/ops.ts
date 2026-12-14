@@ -82,19 +82,21 @@ export const auditLogs = pgTable(
   'audit_logs',
   {
     id: uuid('id').defaultRandom().primaryKey(),
-    organizationId: text('organization_id')
-      .notNull()
-      .references(() => organization.id, { onDelete: 'cascade' }),
+    organizationId: text('organization_id').references(() => organization.id, {
+      onDelete: 'set null',
+    }),
     storeId: uuid('store_id').references(() => stores.id, {
       onDelete: 'set null',
     }),
     actorType: text('actor_type').$type<AuditActorType>().notNull(),
+    actorRole: text('actor_role'),
     actorUserId: text('actor_user_id').references(() => user.id, {
       onDelete: 'set null',
     }),
     action: text('action').notNull(),
     resourceType: text('resource_type').notNull(),
     resourceId: text('resource_id').notNull(),
+    ipAddress: text('ip_address'),
     metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>(),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
@@ -103,5 +105,6 @@ export const auditLogs = pgTable(
       table.organizationId,
       table.createdAt,
     ),
+    index('audit_logs_created_idx').on(table.createdAt),
   ],
 );

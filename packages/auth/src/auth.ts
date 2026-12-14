@@ -1,7 +1,7 @@
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { organization } from 'better-auth/plugins';
-import type { Database } from '@aiem/database';
+import { eq, user as userTable, type Database } from '@aiem/database';
 import * as schema from '@aiem/database';
 
 export interface CreateAuthOptions {
@@ -22,6 +22,40 @@ export function createAuth(options: CreateAuthOptions) {
     trustedOrigins: options.trustedOrigins ?? [options.baseURL],
     emailAndPassword: {
       enabled: true,
+    },
+    user: {
+      additionalFields: {
+        // Platform admin fields. `input: false` means a client can never set them.
+        platformRole: {
+          type: 'string',
+          required: false,
+          defaultValue: 'none',
+          input: false,
+        },
+        adminStatus: {
+          type: 'string',
+          required: false,
+          defaultValue: 'active',
+          input: false,
+        },
+        lastLoginAt: {
+          type: 'date',
+          required: false,
+          input: false,
+        },
+      },
+    },
+    databaseHooks: {
+      session: {
+        create: {
+          after: async (session) => {
+            await options.db
+              .update(userTable)
+              .set({ lastLoginAt: new Date() })
+              .where(eq(userTable.id, session.userId));
+          },
+        },
+      },
     },
     plugins: [
       organization({

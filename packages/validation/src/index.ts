@@ -3,7 +3,10 @@ import { z } from 'zod';
 export const storePlatformSchema = z.enum([
   'woocommerce',
   'shopify',
+  'laravel',
+  'nextjs',
   'custom',
+  'other',
   'sandbox',
 ]);
 
@@ -16,6 +19,72 @@ export const storeStatusSchema = z.enum([
 ]);
 
 export const memberRoleSchema = z.enum(['owner', 'admin', 'staff', 'developer']);
+
+export const platformRoleSchema = z.enum([
+  'none',
+  'super_admin',
+  'admin',
+  'support_agent',
+  'technical_operator',
+]);
+
+export const adminRoleAssignableSchema = z.enum([
+  'none',
+  'super_admin',
+  'admin',
+  'support_agent',
+  'technical_operator',
+]);
+
+export const merchantRegistrationStatusSchema = z.enum([
+  'pending',
+  'approved',
+  'rejected',
+  'active',
+  'suspended',
+  'deactivated',
+]);
+
+export const integrationRequestStatusSchema = z.enum([
+  'new',
+  'under_review',
+  'in_progress',
+  'waiting_for_merchant',
+  'completed',
+  'rejected',
+]);
+
+export const subscriptionPlanCodeSchema = z.enum([
+  'free',
+  'starter',
+  'professional',
+  'business',
+  'enterprise',
+]);
+
+export const subscriptionStatusSchema = z.enum([
+  'trial',
+  'active',
+  'expired',
+  'cancelled',
+]);
+
+export const ticketPrioritySchema = z.enum(['low', 'normal', 'high', 'urgent']);
+export const ticketStatusSchema = z.enum([
+  'open',
+  'in_progress',
+  'waiting_for_response',
+  'resolved',
+  'closed',
+]);
+
+export const announcementCategorySchema = z.enum([
+  'maintenance',
+  'feature',
+  'general',
+]);
+
+export const announcementTargetScopeSchema = z.enum(['all', 'selected']);
 
 export const connectorCapabilitiesSchema = z.object({
   readProducts: z.boolean().default(true),
@@ -105,6 +174,94 @@ export const webhookEnvelopeSchema = z.object({
   payload: z.record(z.unknown()),
 });
 
+export const paginationQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  search: z.string().trim().max(120).optional(),
+});
+
+export const reviewMerchantSchema = z.object({
+  action: z.enum(['approve', 'reject', 'activate', 'suspend', 'reactivate', 'deactivate']),
+  reason: z.string().trim().max(500).optional(),
+  notes: z.string().trim().max(1000).optional(),
+});
+
+export const updateStoreStatusSchema = z.object({
+  status: storeStatusSchema,
+  lastErrorMessage: z.string().trim().max(500).nullable().optional(),
+});
+
+export const updateIntegrationRequestSchema = z.object({
+  status: integrationRequestStatusSchema.optional(),
+  assignedAdminId: z.string().nullable().optional(),
+});
+
+export const createInternalNoteSchema = z.object({
+  note: z.string().trim().min(1).max(2000),
+  isInternal: z.boolean().default(true),
+});
+
+export const updateSubscriptionPlanSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  description: z.string().trim().max(300).optional(),
+  monthlyPriceCents: z.number().int().nonnegative().optional(),
+  isActive: z.boolean().optional(),
+  limits: z
+    .object({
+      maxStores: z.number().int().min(1),
+      monthlyAiUnits: z.number().int().nonnegative(),
+      monthlyApiRequests: z.number().int().nonnegative(),
+      maxUsers: z.number().int().min(1),
+      storageMb: z.number().int().positive(),
+      features: z.array(z.string()),
+    })
+    .optional(),
+});
+
+export const assignSubscriptionSchema = z.object({
+  planId: z.string().uuid(),
+  status: subscriptionStatusSchema,
+  trialDays: z.number().int().min(0).max(90).optional(),
+});
+
+export const updateSupportTicketSchema = z.object({
+  status: ticketStatusSchema.optional(),
+  priority: ticketPrioritySchema.optional(),
+  assignedAdminId: z.string().nullable().optional(),
+});
+
+export const createAnnouncementSchema = z.object({
+  title: z.string().trim().min(3).max(160),
+  body: z.string().trim().min(5).max(5000),
+  category: announcementCategorySchema.default('general'),
+  targetScope: announcementTargetScopeSchema.default('all'),
+  targetOrganizationIds: z.array(z.string()).default([]),
+  publishNow: z.boolean().default(true),
+});
+
+export const updateAdminMemberSchema = z.object({
+  platformRole: adminRoleAssignableSchema.optional(),
+  adminStatus: z.enum(['active', 'disabled']).optional(),
+});
+
+export const updatePlatformSettingsSchema = z.object({
+  settings: z.array(
+    z.object({
+      key: z.string().min(1).max(120),
+      category: z.enum([
+        'general',
+        'platforms',
+        'subscriptions',
+        'limits',
+        'notifications',
+        'security',
+        'admin',
+      ]),
+      value: z.record(z.unknown()),
+    }),
+  ),
+});
+
 export const apiEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.string().url(),
@@ -123,3 +280,10 @@ export type CreateStoreInput = z.infer<typeof createStoreSchema>;
 export type CanonicalProductInput = z.infer<typeof canonicalProductSchema>;
 export type CanonicalOrderInput = z.infer<typeof canonicalOrderSchema>;
 export type WebhookEnvelopeInput = z.infer<typeof webhookEnvelopeSchema>;
+export type ReviewMerchantInput = z.infer<typeof reviewMerchantSchema>;
+export type UpdateIntegrationRequestInput = z.infer<typeof updateIntegrationRequestSchema>;
+export type AssignSubscriptionInput = z.infer<typeof assignSubscriptionSchema>;
+export type UpdateSupportTicketInput = z.infer<typeof updateSupportTicketSchema>;
+export type CreateAnnouncementInput = z.infer<typeof createAnnouncementSchema>;
+export type UpdateAdminMemberInput = z.infer<typeof updateAdminMemberSchema>;
+export type UpdatePlatformSettingsInput = z.infer<typeof updatePlatformSettingsSchema>;

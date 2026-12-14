@@ -25,7 +25,7 @@ export interface OrganizationItem {
 }
 
 const NAV_ITEMS = [
-  { href: '/', label: 'Overview', icon: LayoutDashboard },
+  { href: '/dashboard', label: 'Overview', icon: LayoutDashboard },
   { href: '/stores', label: 'Stores', icon: Store },
   { href: '/products', label: 'Products', icon: Box },
   { href: '/orders', label: 'Orders', icon: ShoppingCart },
@@ -60,7 +60,6 @@ export function DashboardShell({
 
   useEffect(() => {
     if (!session?.user) return;
-    setLoadingOrgs(true);
     apiFetch<OrganizationItem[]>('/api/v1/organizations')
       .then((list) => {
         setOrgs(list);

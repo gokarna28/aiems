@@ -5,6 +5,11 @@ import {
   text,
   timestamp,
 } from 'drizzle-orm/pg-core';
+import type {
+  AdminAccountStatus,
+  MerchantRegistrationStatus,
+  PlatformRole,
+} from '@aiem/types';
 
 export const user = pgTable('user', {
   id: text('id').primaryKey(),
@@ -12,6 +17,15 @@ export const user = pgTable('user', {
   email: text('email').notNull().unique(),
   emailVerified: boolean('email_verified').notNull().default(false),
   image: text('image'),
+  platformRole: text('platform_role')
+    .$type<PlatformRole>()
+    .notNull()
+    .default('none'),
+  adminStatus: text('admin_status')
+    .$type<AdminAccountStatus>()
+    .notNull()
+    .default('active'),
+  lastLoginAt: timestamp('last_login_at'),
   createdAt: timestamp('created_at').notNull().defaultNow(),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 });
@@ -65,14 +79,32 @@ export const verification = pgTable('verification', {
   updatedAt: timestamp('updated_at').defaultNow(),
 });
 
-export const organization = pgTable('organization', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  slug: text('slug').unique(),
-  logo: text('logo'),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-  metadata: text('metadata'),
-});
+export const organization = pgTable(
+  'organization',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    slug: text('slug').unique(),
+    logo: text('logo'),
+    registrationStatus: text('registration_status')
+      .$type<MerchantRegistrationStatus>()
+      .notNull()
+      .default('pending'),
+    rejectionReason: text('rejection_reason'),
+    reviewedByUserId: text('reviewed_by_user_id').references(() => user.id, {
+      onDelete: 'set null',
+    }),
+    reviewedAt: timestamp('reviewed_at'),
+    businessEmail: text('business_email'),
+    websiteUrl: text('website_url'),
+    country: text('country'),
+    adminNotes: text('admin_notes'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+    metadata: text('metadata'),
+  },
+  (table) => [index('org_reg_status_idx').on(table.registrationStatus)],
+);
 
 export const member = pgTable(
   'member',

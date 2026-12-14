@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Badge,
   Button,
@@ -46,15 +46,15 @@ function StoresContent({ orgId }: { orgId: string }) {
   >(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadStores = () => {
+  const loadStores = useCallback(() => {
     apiFetch<StoreRecord[]>('/api/v1/stores', { organizationId: orgId })
       .then(setStores)
       .catch(() => setStores([]));
-  };
+  }, [orgId]);
 
   useEffect(() => {
     loadStores();
-  }, [orgId]);
+  }, [loadStores]);
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();

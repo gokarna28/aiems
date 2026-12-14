@@ -32,6 +32,8 @@ export const stores = pgTable(
       .$type<ConnectorCapabilities>()
       .notNull(),
     lastSyncedAt: timestamp('last_synced_at'),
+    integratedAt: timestamp('integrated_at'),
+    lastErrorMessage: text('last_error_message'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
   },

@@ -4,7 +4,7 @@ import {
   type ExecutionContext,
 } from '@nestjs/common';
 import type { ZodTypeAny } from 'zod';
-import type { TenantContext } from '@aiem/types';
+import type { AdminContext, AdminPermission, TenantContext } from '@aiem/types';
 
 export interface AuthenticatedRequest {
   headers: Record<string, string | string[] | undefined>;
@@ -15,6 +15,9 @@ export interface AuthenticatedRequest {
     storeId: string;
     scopes: string[];
   };
+  adminContext?: AdminContext;
+  adminPermissions?: AdminPermission[];
+  ip?: string;
 }
 
 export const CurrentTenant = createParamDecorator(
@@ -34,6 +37,16 @@ export const CurrentUserId = createParamDecorator(
       throw new Error('userId missing on request');
     }
     return req.userId;
+  },
+);
+
+export const CurrentAdmin = createParamDecorator(
+  (_data: unknown, ctx: ExecutionContext): AdminContext => {
+    const req = ctx.switchToHttp().getRequest<AuthenticatedRequest>();
+    if (!req.adminContext) {
+      throw new Error('AdminContext missing on request');
+    }
+    return req.adminContext;
   },
 );
 
