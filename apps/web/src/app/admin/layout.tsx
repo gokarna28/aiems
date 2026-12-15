@@ -15,7 +15,6 @@ import {
   Plug,
   ScrollText,
   Settings,
-  ShieldCheck,
   Store,
 } from 'lucide-react';
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, cn } from '@aiem/ui';
@@ -61,9 +60,8 @@ const NAV_ITEMS: Array<{
     icon: BellRing,
     ready: true,
   },
-  { href: '/admin/team', label: 'Team', icon: ShieldCheck, ready: true },
-  { href: '/admin/audit-logs', label: 'Audit logs', icon: ScrollText, ready: false },
-  { href: '/admin/settings', label: 'Platform settings', icon: Settings, ready: false },
+  { href: '/admin/audit-logs', label: 'Audit logs', icon: ScrollText, ready: true },
+  { href: '/admin/settings', label: 'Platform settings', icon: Settings, ready: true },
 ];
 
 export default function AdminLayout({

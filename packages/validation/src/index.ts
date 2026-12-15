@@ -303,6 +303,11 @@ export const createAnnouncementSchema = z.object({
   publishNow: z.boolean().default(true),
 });
 
+export const adminAuditLogListQuerySchema = paginationQuerySchema.extend({
+  actorType: z.enum(['user', 'admin', 'system', 'ai', 'api_key']).optional(),
+  category: z.string().trim().max(60).optional(),
+});
+
 export const updateAdminMemberSchema = z.object({
   platformRole: adminRoleAssignableSchema.optional(),
   adminStatus: z.enum(['active', 'disabled']).optional(),
@@ -374,5 +379,8 @@ export type UpdateSubscriptionPlanInput = z.infer<
 >;
 export type UpdateSupportTicketInput = z.infer<typeof updateSupportTicketSchema>;
 export type CreateAnnouncementInput = z.infer<typeof createAnnouncementSchema>;
+export type AdminAuditLogListQuery = z.infer<
+  typeof adminAuditLogListQuerySchema
+>;
 export type UpdateAdminMemberInput = z.infer<typeof updateAdminMemberSchema>;
 export type UpdatePlatformSettingsInput = z.infer<typeof updatePlatformSettingsSchema>;
