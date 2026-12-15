@@ -16,7 +16,11 @@ const STATUS_VARIANT: Record<string, BadgeTone> = {
   under_review: 'warning',
   in_progress: 'warning',
   waiting_for_merchant: 'warning',
+  waiting_for_response: 'warning',
+  open: 'warning',
   new: 'warning',
+  resolved: 'success',
+  closed: 'secondary',
   suspended: 'destructive',
   rejected: 'destructive',
   error: 'destructive',
@@ -28,6 +32,12 @@ const STATUS_VARIANT: Record<string, BadgeTone> = {
 
 export function statusVariant(status: string): BadgeTone {
   return STATUS_VARIANT[status] ?? 'outline';
+}
+
+export function announcementCategoryVariant(category: string): BadgeTone {
+  if (category === 'maintenance') return 'warning';
+  if (category === 'feature') return 'success';
+  return 'secondary';
 }
 
 export function prettyLabel(value: string): string {

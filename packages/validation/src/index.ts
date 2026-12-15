@@ -207,6 +207,42 @@ export const adminStoreListQuerySchema = paginationQuerySchema.extend({
   platform: storePlatformSchema.optional(),
 });
 
+export const adminIntegrationRequestListQuerySchema = paginationQuerySchema.extend({
+  status: integrationRequestStatusSchema.optional(),
+  platform: storePlatformSchema.optional(),
+});
+
+const isoDateQuerySchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD')
+  .refine((value) => !Number.isNaN(Date.parse(`${value}T00:00:00.000Z`)), 'Invalid date');
+
+export const adminSupportTicketListQuerySchema = paginationQuerySchema.extend({
+  status: ticketStatusSchema.optional(),
+  priority: ticketPrioritySchema.optional(),
+});
+
+export const adminAnnouncementListQuerySchema = paginationQuerySchema.extend({
+  category: announcementCategorySchema.optional(),
+  status: z.enum(['draft', 'published']).optional(),
+});
+
+export const publishAnnouncementSchema = z.object({
+  published: z.boolean(),
+});
+
+export const adminUsageQuerySchema = z
+  .object({
+    organizationId: z.string().trim().min(1).optional(),
+    plan: subscriptionPlanCodeSchema.optional(),
+    from: isoDateQuerySchema.optional(),
+    to: isoDateQuerySchema.optional(),
+  })
+  .refine(
+    (value) => !value.from || !value.to || value.from <= value.to,
+    { message: 'from must be before or equal to to', path: ['from'] },
+  );
+
 export const updateAdminSubscriptionSchema = z.object({
   planId: z.string().uuid().optional(),
   status: subscriptionStatusSchema.optional(),
@@ -316,6 +352,18 @@ export type AdminSubscriptionListQuery = z.infer<
 >;
 export type AdminStoreListQuery = z.infer<typeof adminStoreListQuerySchema>;
 export type UpdateStoreStatusInput = z.infer<typeof updateStoreStatusSchema>;
+export type AdminIntegrationRequestListQuery = z.infer<
+  typeof adminIntegrationRequestListQuerySchema
+>;
+export type AdminUsageQuery = z.infer<typeof adminUsageQuerySchema>;
+export type AdminSupportTicketListQuery = z.infer<typeof adminSupportTicketListQuerySchema>;
+export type AdminAnnouncementListQuery = z.infer<
+  typeof adminAnnouncementListQuerySchema
+>;
+export type PublishAnnouncementInput = z.infer<
+  typeof publishAnnouncementSchema
+>;
+export type CreateInternalNoteInput = z.infer<typeof createInternalNoteSchema>;
 export type UpdateAdminSubscriptionInput = z.infer<
   typeof updateAdminSubscriptionSchema
 >;

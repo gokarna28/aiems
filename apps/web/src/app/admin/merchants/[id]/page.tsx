@@ -538,7 +538,12 @@ export default function AdminMerchantDetailPage() {
                 {detail.integrationRequests.map((item) => (
                   <div key={item.id} className="flex items-center justify-between gap-2 py-2.5">
                     <div className="min-w-0">
-                      <div className="truncate font-medium">{item.title}</div>
+                      <Link
+                        href={`/admin/integration-requests/${item.id}`}
+                        className="block truncate font-medium underline-offset-2 hover:underline"
+                      >
+                        {item.title}
+                      </Link>
                       <div className="text-xs text-slate-500">
                         {item.platform} · {formatDate(item.createdAt)}
                       </div>
