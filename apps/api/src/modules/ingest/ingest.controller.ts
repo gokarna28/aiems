@@ -11,7 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { decryptSecret } from '@aiem/auth/credentials';
-import { and, eq, isNull, storeCredentials, type Database } from '@aiem/database';
+import { and, eq, isNull, storeCredentials, stores, type Database, webhookEvents } from '@aiem/database';
 import { verifyWebhookSignature } from '@aiem/integration-sdk';
 import { webhookEnvelopeSchema } from '@aiem/validation';
 import type { ApiEnv } from '../../common/config';
@@ -52,6 +52,20 @@ export class IngestController {
       throw new UnauthorizedException('Invalid webhook timestamp');
     }
 
+    const storeRow = await this.db
+      .select({
+        organizationId: stores.organizationId,
+      })
+      .from(stores)
+      .where(eq(stores.id, storeId))
+      .limit(1);
+
+    if (!storeRow[0]) {
+      throw new NotFoundException('Store not found');
+    }
+
+    const organizationId = storeRow[0].organizationId;
+
     const credRows = await this.db
       .select({
         webhookSecretEncrypted: storeCredentials.webhookSecretEncrypted,
@@ -87,6 +101,20 @@ export class IngestController {
     }
 
     const envelope = parseWithZod(webhookEnvelopeSchema, body);
+    const now = new Date();
+    await this.db.insert(webhookEvents).values({
+      organizationId: organizationId,
+      storeId: storeId,
+      eventId: envelope.eventId,
+      eventType: envelope.eventType,
+      schemaVersion: envelope.schemaVersion,
+      sourceObjectId: envelope.sourceObjectId,
+      occurredAt: envelope.occurredAt,
+      receivedAt: now,
+      status: 'received',
+      payloadJson: serialized,
+      attempts: 0,
+    } as any);
     return {
       accepted: true,
       storeId,

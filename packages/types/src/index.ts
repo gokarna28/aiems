@@ -68,6 +68,24 @@ export type StoreStatus =
   | 'error'
   | 'disconnected';
 
+export type StoreConnectionStatus =
+  | 'pending'
+  | 'connected'
+  | 'disconnected'
+  | 'error';
+
+export type StoreAuthMode =
+  | 'manual_api_key'
+  | 'woocommerce_plugin'
+  | 'shopify_oauth'
+  | 'custom_sdk';
+export type WebhookEventStatus =
+  | 'received'
+  | 'queued'
+  | 'processed'
+  | 'failed'
+  | 'ignored';
+
 export interface ConnectorCapabilities {
   readProducts: boolean;
   readOrders: boolean;
@@ -137,6 +155,21 @@ export interface PlanLimits {
   maxUsers: number;
   storageMb: number;
   features: string[];
+}
+
+export const PLAN_FEATURES = {
+  ALL: 'all',
+  DASHBOARD: 'dashboard',
+  ALERTS: 'alerts',
+  DAILY_DIGEST: 'daily_digest',
+  APPROVALS: 'approvals',
+  AI_GROWTH: 'ai_growth',
+  MULTI_STORE: 'multi_store',
+  PRIORITY_SUPPORT: 'priority_support',
+} as const;
+
+export function platformFeatureKey(platform: StorePlatform): string {
+  return `platform:${platform}`;
 }
 
 export type TicketPriority = 'low' | 'normal' | 'high' | 'urgent';

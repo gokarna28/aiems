@@ -15,6 +15,7 @@ import {
   type Database,
 } from '@aiem/database';
 import { DEFAULT_PLATFORM_CAPABILITIES } from '@aiem/integration-sdk';
+import { EntitlementService, UsageMeter } from '@aiem/entitlements';
 import type { TenantContext } from '@aiem/types';
 import type { CreateStoreInput } from '@aiem/validation';
 import type { ApiEnv } from '../../common/config';
@@ -22,10 +23,13 @@ import { API_ENV, DRIZZLE_DB } from '../../common/infrastructure.module';
 
 @Injectable()
 export class StoresService {
+  private entitlementService: EntitlementService;
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: Database,
     @Inject(API_ENV) private readonly env: ApiEnv,
-  ) {}
+  ) {
+    this.entitlementService = new EntitlementService(db);
+  }
 
   async listStores(ctx: TenantContext) {
     const storeRows = await this.db
@@ -54,6 +58,18 @@ export class StoresService {
   }
 
   async registerStore(ctx: TenantContext, input: CreateStoreInput) {
+    // 1. Check entitlements before registration
+    const entitlement = await this.entitlementService.checkStoreRegistration(
+      ctx.organizationId,
+      input.platform as any,
+    );
+
+    if (!entitlement.allowed) {
+      throw new ConflictException(
+        entitlement.message || 'Store registration is not allowed.',
+      );
+    }
+
     const existing = await this.db
       .select({ id: stores.id })
       .from(stores)
@@ -116,6 +132,20 @@ export class StoresService {
           domain: input.domain,
           keyPrefix: generated.keyPrefix,
         },
+      });
+
+      // Record usage increment for store registration
+      const usageMeter = new UsageMeter(this.db);
+      await usageMeter.record({
+        organizationId: ctx.organizationId,
+        storeId: store.id,
+        apiRequests: 0,
+        aiRequests: 0,
+        aiTokens: 0,
+        workerJobs: 1,
+        webhookEvents: 0,
+        storageBytes: 0,
+        now: new Date(),
       });
 
       return inserted;

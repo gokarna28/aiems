@@ -1,5 +1,4 @@
-{
-  "compilerOptions": {
+{"compilerOptions": {
     "module": "CommonJS",
     "moduleResolution": "Node",
     "declaration": true,
@@ -14,8 +13,12 @@
     "rootDir": "./src",
     "strict": true,
     "skipLibCheck": true,
-    "incremental": true
+    "incremental": true,
+    "paths": {
+      "@aiem/entitlements": ["../packages/entitlements/dist/index.d.ts"]
+    }
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "test"]
 }
+

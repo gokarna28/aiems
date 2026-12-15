@@ -13,6 +13,7 @@
     "@aiem/ai-tools": "workspace:*",
     "@aiem/auth": "workspace:*",
     "@aiem/database": "workspace:*",
+    "@aiem/entitlements": "workspace:*",
     "@aiem/integration-sdk": "workspace:*",
     "@aiem/types": "workspace:*",
     "@aiem/validation": "workspace:*",

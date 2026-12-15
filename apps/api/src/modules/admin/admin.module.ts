@@ -17,6 +17,8 @@ import { AdminSupportTicketsController } from './admin-support-tickets.controlle
 import { AdminSupportTicketsService } from './admin-support-tickets.service';
 import { AdminUsageController } from './admin-usage.controller';
 import { AdminUsageService } from './admin-usage.service';
+import { AdminTeamController } from './admin-team.controller';
+import { AdminTeamService } from './admin-team.service';
 
 @Module({
   controllers: [
@@ -29,6 +31,7 @@ import { AdminUsageService } from './admin-usage.service';
     AdminSubscriptionsController,
     AdminSupportTicketsController,
     AdminUsageController,
+    AdminTeamController,
   ],
   providers: [
     AdminAuditService,
@@ -40,6 +43,7 @@ import { AdminUsageService } from './admin-usage.service';
     AdminSubscriptionsService,
     AdminSupportTicketsService,
     AdminUsageService,
+    AdminTeamService,
   ],
   exports: [AdminAuditService],
 })
