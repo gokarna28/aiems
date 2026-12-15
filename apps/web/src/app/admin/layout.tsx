@@ -39,8 +39,8 @@ const NAV_ITEMS: Array<{
   ready: boolean;
 }> = [
   { href: '/admin', label: 'Overview', icon: LayoutDashboard, ready: true },
-  { href: '/admin/merchants', label: 'Merchants', icon: Building2, ready: false },
-  { href: '/admin/stores', label: 'Stores', icon: Store, ready: false },
+  { href: '/admin/merchants', label: 'Merchants', icon: Building2, ready: true },
+  { href: '/admin/stores', label: 'Stores', icon: Store, ready: true },
   {
     href: '/admin/integration-requests',
     label: 'Integration requests',
@@ -51,7 +51,7 @@ const NAV_ITEMS: Array<{
     href: '/admin/subscriptions',
     label: 'Subscriptions',
     icon: CreditCard,
-    ready: false,
+    ready: true,
   },
   { href: '/admin/usage', label: 'Usage', icon: Activity, ready: false },
   { href: '/admin/support', label: 'Support', icon: LifeBuoy, ready: false },
@@ -176,7 +176,9 @@ export default function AdminLayout({
           <nav className="flex-1 space-y-1 overflow-y-auto p-3">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
-              const active = pathname === item.href;
+              const active =
+                pathname === item.href ||
+                (item.href !== '/admin' && pathname.startsWith(`${item.href}/`));
               if (!item.ready) {
                 return (
                   <div

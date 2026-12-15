@@ -186,6 +186,33 @@ export const reviewMerchantSchema = z.object({
   notes: z.string().trim().max(1000).optional(),
 });
 
+export const reviewMerchantStatusSchema = z.object({
+  action: z.enum(['approve', 'reject', 'suspend', 'reactivate']),
+  reason: z.string().trim().max(500).optional(),
+  notes: z.string().trim().max(1000).optional(),
+});
+
+export const adminMerchantListQuerySchema = paginationQuerySchema.extend({
+  status: merchantRegistrationStatusSchema.optional(),
+  plan: subscriptionPlanCodeSchema.optional(),
+});
+
+export const adminSubscriptionListQuerySchema = paginationQuerySchema.extend({
+  status: subscriptionStatusSchema.optional(),
+  plan: subscriptionPlanCodeSchema.optional(),
+});
+
+export const adminStoreListQuerySchema = paginationQuerySchema.extend({
+  status: storeStatusSchema.optional(),
+  platform: storePlatformSchema.optional(),
+});
+
+export const updateAdminSubscriptionSchema = z.object({
+  planId: z.string().uuid().optional(),
+  status: subscriptionStatusSchema.optional(),
+  trialDays: z.number().int().min(0).max(90).optional(),
+});
+
 export const updateStoreStatusSchema = z.object({
   status: storeStatusSchema,
   lastErrorMessage: z.string().trim().max(500).nullable().optional(),
@@ -219,6 +246,7 @@ export const updateSubscriptionPlanSchema = z.object({
 });
 
 export const assignSubscriptionSchema = z.object({
+  organizationId: z.string().min(1),
   planId: z.string().uuid(),
   status: subscriptionStatusSchema,
   trialDays: z.number().int().min(0).max(90).optional(),
@@ -281,8 +309,21 @@ export type CanonicalProductInput = z.infer<typeof canonicalProductSchema>;
 export type CanonicalOrderInput = z.infer<typeof canonicalOrderSchema>;
 export type WebhookEnvelopeInput = z.infer<typeof webhookEnvelopeSchema>;
 export type ReviewMerchantInput = z.infer<typeof reviewMerchantSchema>;
+export type ReviewMerchantStatusInput = z.infer<typeof reviewMerchantStatusSchema>;
+export type AdminMerchantListQuery = z.infer<typeof adminMerchantListQuerySchema>;
+export type AdminSubscriptionListQuery = z.infer<
+  typeof adminSubscriptionListQuerySchema
+>;
+export type AdminStoreListQuery = z.infer<typeof adminStoreListQuerySchema>;
+export type UpdateStoreStatusInput = z.infer<typeof updateStoreStatusSchema>;
+export type UpdateAdminSubscriptionInput = z.infer<
+  typeof updateAdminSubscriptionSchema
+>;
 export type UpdateIntegrationRequestInput = z.infer<typeof updateIntegrationRequestSchema>;
 export type AssignSubscriptionInput = z.infer<typeof assignSubscriptionSchema>;
+export type UpdateSubscriptionPlanInput = z.infer<
+  typeof updateSubscriptionPlanSchema
+>;
 export type UpdateSupportTicketInput = z.infer<typeof updateSupportTicketSchema>;
 export type CreateAnnouncementInput = z.infer<typeof createAnnouncementSchema>;
 export type UpdateAdminMemberInput = z.infer<typeof updateAdminMemberSchema>;

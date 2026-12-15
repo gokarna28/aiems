@@ -8,6 +8,10 @@ export interface AdminAuditEntry {
   action: string;
   resourceType: string;
   resourceId: string;
+  /** Set when the change belongs to one merchant, so it shows in that merchant's history. */
+  organizationId?: string | null;
+  /** Set when the change belongs to one store, so it shows in that store's history. */
+  storeId?: string | null;
   ipAddress?: string;
   metadata?: Record<string, unknown>;
 }
@@ -22,8 +26,8 @@ export class AdminAuditService {
 
   async record(entry: AdminAuditEntry): Promise<void> {
     await this.db.insert(auditLogs).values({
-      organizationId: null,
-      storeId: null,
+      organizationId: entry.organizationId ?? null,
+      storeId: entry.storeId ?? null,
       actorType: 'admin',
       actorRole: entry.actor.platformRole,
       actorUserId: entry.actor.userId,
