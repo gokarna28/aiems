@@ -1,41 +1,114 @@
 import {
   AiProviderError,
   type AiConnectionTestResult,
+  type AiConnectionTestStage,
   type AiGenerationRequest,
   type AiGenerationResult,
   type AiModelInfo,
   type AiProvider,
   type AiProviderCapabilities,
+  type AiProviderErrorCode,
   type AiToolCall,
   type AiUsageMetadata,
 } from '../ai-provider.interface';
+import type { AiMessage, AiMessageContent } from '@aiem/types';
 
 export const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
-export const GEMINI_REQUEST_TIMEOUT_MS = 20_000;
+export const GEMINI_CONNECT_TIMEOUT_MS = 10_000;
+export const GEMINI_RESPONSE_TIMEOUT_MS = 15_000;
+export const GEMINI_MAX_RETRIES = 2;
+export const GEMINI_RETRY_BASE_DELAY_MS = 300;
+export const GEMINI_MAX_RETRY_AFTER_MS = 5_000;
+export const GEMINI_CONNECTION_TEST_MAX_OUTPUT_TOKENS = 512;
+export const GEMINI_CONNECTION_TEST_PROMPT = 'Reply with the single word OK.';
 
 /**
- * Verified against the Gemini API model docs (December 2026).
+ * Verified against the Gemini API docs (December 2026).
  * The default can be overridden with GEMINI_DEFAULT_MODEL, and the admin UI can
  * replace it without a code change.
  */
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 
-const SAFE_MESSAGES: Record<string, string> = {
+const SAFE_MESSAGES: Record<AiProviderErrorCode, string> = {
   invalid_api_key:
     'Gemini rejected the API key. Check that the key is valid and active.',
-  unsupported_model:
+  permission_denied:
+    'Gemini denied access for this API key or project. Check key restrictions and API access.',
+  model_not_found:
     'The selected model is not available for content generation with this API key.',
-  rate_limited: 'Gemini rate limit reached. Try again in a moment.',
-  quota_exhausted:
+  invalid_request: 'Gemini rejected the request.',
+  rate_limited: 'Gemini rate limit reached. Wait a moment and try again.',
+  quota_exceeded:
     'Gemini quota is exhausted. Check the Google AI project billing and quotas.',
+  provider_unavailable: 'Gemini is temporarily unavailable. Try again later.',
   network_error:
     'Could not reach Gemini. Check the server network connection and try again.',
-  provider_unavailable: 'Gemini is temporarily unavailable. Try again later.',
-  invalid_request: 'Gemini rejected the request.',
+  dns_error:
+    'Could not resolve the Gemini host name. Check DNS on the API server and try again.',
+  tls_error:
+    'Could not establish a secure TLS connection to Gemini. Check server certificates and network rules.',
+  connection_timeout:
+    'The connection to Gemini timed out. Check network access and try again.',
+  response_timeout:
+    'Gemini did not send a complete response in time. Try again later.',
   invalid_response: 'Gemini returned an unexpected response.',
+  safety_blocked: 'Gemini blocked the response for safety reasons.',
   not_configured: 'Gemini credentials are not configured.',
   unknown: 'Gemini request failed.',
 };
+
+const RETRYABLE_CODES: ReadonlySet<AiProviderErrorCode> = new Set([
+  'rate_limited',
+  'provider_unavailable',
+  'network_error',
+  'connection_timeout',
+  'response_timeout',
+]);
+
+const BLOCKED_FINISH_REASONS = new Set([
+  'SAFETY',
+  'BLOCKLIST',
+  'PROHIBITED_CONTENT',
+  'RECITATION',
+]);
+
+const DNS_ERROR_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'EAI_FAIL']);
+const CONNECTION_TIMEOUT_CODES = new Set([
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+]);
+const RESPONSE_TIMEOUT_CODES = new Set(['UND_ERR_BODY_TIMEOUT']);
+const NETWORK_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EPIPE',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENETDOWN',
+  'ECONNABORTED',
+]);
+const TLS_ERROR_CODES = new Set([
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'CERT_UNTRUSTED',
+  'CERT_REJECTED',
+]);
+
+export interface GeminiProviderOptions {
+  connectTimeoutMs?: number;
+  responseTimeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+  maxRetryAfterMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  random?: () => number;
+  now?: () => number;
+}
 
 export function normalizeGeminiModelId(model: string): string {
   const trimmed = model.trim();
@@ -52,69 +125,260 @@ function asNumberOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function mapGeminiError(status: number, body: unknown): AiProviderError {
+function parseRetryAfter(value: string | null, now: number): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.round(seconds * 1000);
+  }
+  const date = Date.parse(trimmed);
+  if (!Number.isNaN(date)) {
+    return Math.max(0, date - now);
+  }
+  return undefined;
+}
+
+function classifyFetchError(
+  error: unknown,
+  timedOut: 'connect' | 'response' | null,
+): AiProviderError {
+  if (timedOut === 'response') {
+    return new AiProviderError(
+      'response_timeout',
+      SAFE_MESSAGES.response_timeout,
+    );
+  }
+  if (timedOut === 'connect') {
+    return new AiProviderError(
+      'connection_timeout',
+      SAFE_MESSAGES.connection_timeout,
+    );
+  }
+
+  const codes: string[] = [];
+  const names: string[] = [];
+  const seen = new Set<unknown>();
+  const visit = (node: unknown, depth: number): void => {
+    if (!node || typeof node !== 'object' || depth > 5 || seen.has(node)) return;
+    seen.add(node);
+    const obj = node as Record<string, unknown>;
+    if (typeof obj.name === 'string') names.push(obj.name);
+    if (typeof obj.code === 'string') codes.push(obj.code);
+    if (obj.cause) visit(obj.cause, depth + 1);
+    if (Array.isArray(obj.errors)) {
+      for (const item of obj.errors) visit(item, depth + 1);
+    }
+  };
+  visit(error, 0);
+
+  for (const code of codes) {
+    if (DNS_ERROR_CODES.has(code)) {
+      return new AiProviderError('dns_error', SAFE_MESSAGES.dns_error, undefined, {
+        causeCode: code,
+      });
+    }
+    if (TLS_ERROR_CODES.has(code) || code.startsWith('ERR_TLS_') || code.startsWith('ERR_SSL_')) {
+      return new AiProviderError('tls_error', SAFE_MESSAGES.tls_error, undefined, {
+        causeCode: code,
+      });
+    }
+    if (CONNECTION_TIMEOUT_CODES.has(code)) {
+      return new AiProviderError(
+        'connection_timeout',
+        SAFE_MESSAGES.connection_timeout,
+        undefined,
+        { causeCode: code },
+      );
+    }
+    if (RESPONSE_TIMEOUT_CODES.has(code)) {
+      return new AiProviderError(
+        'response_timeout',
+        SAFE_MESSAGES.response_timeout,
+        undefined,
+        { causeCode: code },
+      );
+    }
+    if (NETWORK_ERROR_CODES.has(code)) {
+      return new AiProviderError('network_error', SAFE_MESSAGES.network_error, undefined, {
+        causeCode: code,
+      });
+    }
+  }
+
+  const isTimeoutName = names.some(
+    (name) => name === 'TimeoutError' || name === 'AbortError',
+  );
+  if (isTimeoutName) {
+    return new AiProviderError(
+      'connection_timeout',
+      SAFE_MESSAGES.connection_timeout,
+    );
+  }
+
+  return new AiProviderError('network_error', SAFE_MESSAGES.network_error);
+}
+
+function mapGeminiError(
+  status: number,
+  body: unknown,
+  retryAfterMs?: number,
+): AiProviderError {
   const errorBody = asRecord(asRecord(body).error);
+  const details = Array.isArray(errorBody.details) ? errorBody.details : [];
+  const reasons = details
+    .map((item) => asRecord(item).reason)
+    .filter((reason): reason is string => typeof reason === 'string');
   const rawText = [
     typeof errorBody.message === 'string' ? errorBody.message : '',
     typeof errorBody.status === 'string' ? errorBody.status : '',
+    ...reasons,
   ]
     .join(' ')
     .toLowerCase();
+  const options = retryAfterMs !== undefined ? { retryAfterMs } : undefined;
 
   if (status === 400) {
-    if (rawText.includes('api key') || rawText.includes('api_key')) {
+    if (
+      rawText.includes('api key') ||
+      rawText.includes('api_key') ||
+      reasons.includes('API_KEY_INVALID')
+    ) {
       return new AiProviderError(
         'invalid_api_key',
-        SAFE_MESSAGES.invalid_api_key!,
+        SAFE_MESSAGES.invalid_api_key,
+        status,
+      );
+    }
+    if (rawText.includes('model') && rawText.includes('not found')) {
+      return new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found, status);
+    }
+    return new AiProviderError('invalid_request', SAFE_MESSAGES.invalid_request, status);
+  }
+  if (status === 401) {
+    return new AiProviderError(
+      'invalid_api_key',
+      SAFE_MESSAGES.invalid_api_key,
+      status,
+    );
+  }
+  if (status === 403) {
+    if (
+      rawText.includes('api key not valid') ||
+      reasons.includes('API_KEY_INVALID')
+    ) {
+      return new AiProviderError(
+        'invalid_api_key',
+        SAFE_MESSAGES.invalid_api_key,
         status,
       );
     }
     return new AiProviderError(
-      'invalid_request',
-      SAFE_MESSAGES.invalid_request!,
-      status,
-    );
-  }
-  if (status === 401 || status === 403) {
-    return new AiProviderError(
-      'invalid_api_key',
-      SAFE_MESSAGES.invalid_api_key!,
+      'permission_denied',
+      SAFE_MESSAGES.permission_denied,
       status,
     );
   }
   if (status === 404) {
+    return new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found, status);
+  }
+  if (status === 408) {
     return new AiProviderError(
-      'unsupported_model',
-      SAFE_MESSAGES.unsupported_model!,
+      'connection_timeout',
+      SAFE_MESSAGES.connection_timeout,
       status,
+      options,
     );
   }
   if (status === 429) {
-    if (
+    const isQuota =
       rawText.includes('quota') ||
       rawText.includes('billing') ||
-      rawText.includes('resource_exhausted')
-    ) {
+      (rawText.includes('resource_exhausted') && !rawText.includes('rate limit'));
+    if (isQuota) {
       return new AiProviderError(
-        'quota_exhausted',
-        SAFE_MESSAGES.quota_exhausted!,
+        'quota_exceeded',
+        SAFE_MESSAGES.quota_exceeded,
         status,
       );
     }
     return new AiProviderError(
       'rate_limited',
-      SAFE_MESSAGES.rate_limited!,
+      SAFE_MESSAGES.rate_limited,
       status,
+      options,
     );
   }
   if (status >= 500) {
     return new AiProviderError(
       'provider_unavailable',
-      SAFE_MESSAGES.provider_unavailable!,
+      SAFE_MESSAGES.provider_unavailable,
       status,
+      options,
     );
   }
-  return new AiProviderError('unknown', SAFE_MESSAGES.unknown!, status);
+  return new AiProviderError('unknown', SAFE_MESSAGES.unknown, status);
+}
+
+function buildGeminiContents(
+  request: AiGenerationRequest,
+  history: AiMessage[] | null,
+): Array<Record<string, unknown>> {
+  const contents: Array<Record<string, unknown>> = [];
+
+  if (history) {
+    for (const message of history) {
+      contents.push(buildGeminiMessage(message));
+    }
+  }
+
+  const userParts: Array<Record<string, unknown>> = [{ text: request.prompt }];
+  if (request.tools && request.tools.length > 0) {
+    userParts.push({
+      functionCall: {
+        name: '_generate_with_tools',
+        args: {},
+      },
+    });
+  }
+  contents.push({
+    role: 'user',
+    parts: userParts,
+  });
+
+  return contents;
+}
+
+function buildGeminiMessage(message: AiMessage): Record<string, unknown> {
+  const role: string = message.role === 'model' ? 'model' : message.role;
+  const parts: Array<Record<string, unknown>> = [];
+
+  for (const content of Array.isArray(message.content) ? message.content : [message.content]) {
+    if (content.kind === 'text') {
+      parts.push({ text: content.text });
+    } else if (content.kind === 'toolCall') {
+      const toolCallPart: Record<string, unknown> = {
+        functionCall: {
+          name: content.toolName,
+          args: content.args,
+          ...(content.toolCallId ? { id: content.toolCallId } : {}),
+        },
+      };
+      parts.push(toolCallPart);
+    } else if (content.kind === 'toolResult') {
+      const result: string | Record<string, unknown> = content.result;
+      const resultPart: Record<string, unknown> = {
+        functionResponse: {
+          name: content.toolName,
+          response: typeof result === 'string' ? { result } : result,
+        },
+      };
+      parts.push(resultPart);
+    }
+  }
+
+  return { role, parts };
 }
 
 export class GeminiProvider implements AiProvider {
@@ -127,11 +391,40 @@ export class GeminiProvider implements AiProvider {
     modelListing: true,
   };
 
-  private async requestJson(
+  private readonly connectTimeoutMs: number;
+  private readonly responseTimeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly maxRetryAfterMs: number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly random: () => number;
+  private readonly now: () => number;
+
+  constructor(options: GeminiProviderOptions = {}) {
+    this.connectTimeoutMs = options.connectTimeoutMs ?? GEMINI_CONNECT_TIMEOUT_MS;
+    this.responseTimeoutMs = options.responseTimeoutMs ?? GEMINI_RESPONSE_TIMEOUT_MS;
+    this.maxRetries = options.maxRetries ?? GEMINI_MAX_RETRIES;
+    this.retryBaseDelayMs = options.retryBaseDelayMs ?? GEMINI_RETRY_BASE_DELAY_MS;
+    this.maxRetryAfterMs = options.maxRetryAfterMs ?? GEMINI_MAX_RETRY_AFTER_MS;
+    this.sleep =
+      options.sleep ??
+      ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.random = options.random ?? Math.random;
+    this.now = options.now ?? Date.now;
+  }
+
+  private async requestJsonOnce(
     path: string,
     apiKey: string,
     init: { method: 'GET' | 'POST'; body?: unknown },
-  ): Promise<Record<string, unknown>> {
+  ): Promise<{ data: Record<string, unknown>; status: number }> {
+    const controller = new AbortController();
+    let timedOut: 'connect' | 'response' | null = null;
+    const connectTimer = setTimeout(() => {
+      timedOut = 'connect';
+      controller.abort();
+    }, this.connectTimeoutMs);
+
     let response: Response;
     try {
       response = await fetch(`${GEMINI_API_BASE_URL}${path}`, {
@@ -141,33 +434,89 @@ export class GeminiProvider implements AiProvider {
           'x-goog-api-key': apiKey,
         },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
-        signal: AbortSignal.timeout(GEMINI_REQUEST_TIMEOUT_MS),
+        signal: controller.signal,
       });
-    } catch {
-      throw new AiProviderError('network_error', SAFE_MESSAGES.network_error!);
+    } catch (error) {
+      clearTimeout(connectTimer);
+      throw classifyFetchError(error, timedOut);
     }
+    clearTimeout(connectTimer);
 
-    const rawText = await response.text().catch(() => '');
+    let responseBody = '';
+    const responseTimer = setTimeout(() => {
+      timedOut = 'response';
+      controller.abort();
+    }, this.responseTimeoutMs);
+    try {
+      responseBody = await response.text();
+    } catch (error) {
+      clearTimeout(responseTimer);
+      throw classifyFetchError(error, timedOut);
+    }
+    clearTimeout(responseTimer);
+
     let parsed: unknown = null;
-    if (rawText) {
+    if (responseBody) {
       try {
-        parsed = JSON.parse(rawText);
+        parsed = JSON.parse(responseBody);
       } catch {
         parsed = null;
       }
     }
 
     if (!response.ok) {
-      throw mapGeminiError(response.status, parsed);
+      const retryAfterHeader =
+        typeof response.headers?.get === 'function'
+          ? response.headers.get('retry-after')
+          : null;
+      const retryAfterMs = parseRetryAfter(retryAfterHeader, this.now());
+      throw mapGeminiError(response.status, parsed, retryAfterMs);
     }
-    if (!parsed || typeof parsed !== 'object') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new AiProviderError(
         'invalid_response',
-        SAFE_MESSAGES.invalid_response!,
+        SAFE_MESSAGES.invalid_response,
         response.status,
       );
     }
-    return parsed as Record<string, unknown>;
+    return { data: parsed as Record<string, unknown>, status: response.status } as const;
+  }
+
+  private retryDelayMs(attempt: number, error: AiProviderError): number | null {
+    if (error.retryAfterMs !== undefined) {
+      if (error.retryAfterMs > this.maxRetryAfterMs) return null;
+      return Math.max(0, error.retryAfterMs);
+    }
+    const base = this.retryBaseDelayMs * 2 ** attempt;
+    const jitter = this.random() * this.retryBaseDelayMs;
+    return Math.round(base + jitter);
+  }
+
+  private async requestJson(
+    path: string,
+    apiKey: string,
+    init: { method: 'GET' | 'POST'; body?: unknown },
+  ): Promise<Record<string, unknown>> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const { data } = await this.requestJsonOnce(path, apiKey, init);
+        return data;
+      } catch (error) {
+        const providerError =
+          error instanceof AiProviderError
+            ? error
+            : new AiProviderError('unknown', SAFE_MESSAGES.unknown);
+        if (
+          attempt >= this.maxRetries ||
+          !RETRYABLE_CODES.has(providerError.code)
+        ) {
+          throw providerError;
+        }
+        const delay = this.retryDelayMs(attempt, providerError);
+        if (delay === null) throw providerError;
+        await this.sleep(delay);
+      }
+    }
   }
 
   async listModels(apiKey: string): Promise<AiModelInfo[]> {
@@ -213,6 +562,9 @@ export class GeminiProvider implements AiProvider {
 
   async validateModel(apiKey: string, model: string): Promise<AiModelInfo> {
     const modelId = normalizeGeminiModelId(model);
+    if (!modelId) {
+      throw new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found);
+    }
     const data = await this.requestJson(
       `/models/${encodeURIComponent(modelId)}`,
       apiKey,
@@ -222,10 +574,7 @@ export class GeminiProvider implements AiProvider {
       ? data.supportedGenerationMethods
       : [];
     if (!methods.includes('generateContent')) {
-      throw new AiProviderError(
-        'unsupported_model',
-        SAFE_MESSAGES.unsupported_model!,
-      );
+      throw new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found);
     }
     return {
       id: modelId,
@@ -238,26 +587,50 @@ export class GeminiProvider implements AiProvider {
     };
   }
 
+  private parseUsage(data: Record<string, unknown>): AiUsageMetadata {
+    const usageRaw = asRecord(data.usageMetadata);
+    const inputTokens = asNumberOrNull(usageRaw.promptTokenCount);
+    const outputTokens = asNumberOrNull(usageRaw.candidatesTokenCount);
+    const totalTokens = asNumberOrNull(usageRaw.totalTokenCount);
+    const cachedTokens = asNumberOrNull(usageRaw.cachedContentTokenCount);
+    const thinkingTokens = asNumberOrNull(usageRaw.thinkingTokenCount);
+
+    return {
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      cachedTokens,
+      thinkingTokens,
+    };
+  }
+
   private parseGeneration(
     data: Record<string, unknown>,
     modelId: string,
+    startedAt: number,
   ): AiGenerationResult {
     const candidates = Array.isArray(data.candidates) ? data.candidates : [];
-    const first = asRecord(candidates[0]);
+    const promptFeedback = asRecord(data.promptFeedback);
     if (candidates.length === 0 || !candidates[0]) {
-      throw new AiProviderError(
-        'invalid_response',
-        'Gemini returned no candidates. The prompt may be blocked by safety filters.',
-      );
+      if (typeof promptFeedback.blockReason === 'string' && promptFeedback.blockReason) {
+        throw new AiProviderError('safety_blocked', SAFE_MESSAGES.safety_blocked);
+      }
+      throw new AiProviderError('invalid_response', SAFE_MESSAGES.invalid_response);
     }
 
+    const first = asRecord(candidates[0]);
+    const finishReason =
+      typeof first.finishReason === 'string' ? first.finishReason : null;
     const content = asRecord(first.content);
     const parts = Array.isArray(content.parts) ? content.parts : [];
     let text = '';
     const toolCalls: AiToolCall[] = [];
     for (const rawPart of parts) {
       const part = asRecord(rawPart);
-      if (typeof part.text === 'string' && part.thought !== true) {
+      if (part.thought === true) {
+        continue;
+      }
+      if (typeof part.text === 'string') {
         text += part.text;
       }
       const functionCall = part.functionCall;
@@ -273,32 +646,31 @@ export class GeminiProvider implements AiProvider {
       }
     }
 
-    const usageRaw = asRecord(data.usageMetadata);
-    const usage: AiUsageMetadata = {
-      inputTokens: asNumberOrNull(usageRaw.promptTokenCount),
-      outputTokens: asNumberOrNull(usageRaw.candidatesTokenCount),
-      totalTokens: asNumberOrNull(usageRaw.totalTokenCount),
-    };
+    if (finishReason && BLOCKED_FINISH_REASONS.has(finishReason)) {
+      throw new AiProviderError('safety_blocked', SAFE_MESSAGES.safety_blocked);
+    }
+
+    if (!text.trim() && toolCalls.length === 0) {
+      throw new AiProviderError('invalid_response', SAFE_MESSAGES.invalid_response);
+    }
+
+    const usage = this.parseUsage(data);
 
     return {
       text,
       model: modelId,
-      finishReason:
-        typeof first.finishReason === 'string' ? first.finishReason : null,
+      finishReason,
       toolCalls,
       usage,
+      durationMs: Math.max(0, Math.round(this.now() - startedAt)),
     };
   }
 
-  private buildRequestBody(request: AiGenerationRequest): Record<string, unknown> {
-    const body: Record<string, unknown> = {
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: request.prompt }],
-        },
-      ],
-    };
+  private buildRequestBody(
+    request: AiGenerationRequest,
+    contents: Array<Record<string, unknown>>,
+  ): Record<string, unknown> {
+    const body: Record<string, unknown> = { contents };
     if (request.systemInstruction) {
       body.systemInstruction = { parts: [{ text: request.systemInstruction }] };
     }
@@ -306,15 +678,9 @@ export class GeminiProvider implements AiProvider {
     if (typeof request.maxOutputTokens === 'number') {
       generationConfig.maxOutputTokens = request.maxOutputTokens;
     }
-    if (typeof request.temperature === 'number') {
-      generationConfig.temperature = request.temperature;
-    }
     if (request.responseJsonSchema) {
       generationConfig.responseMimeType = 'application/json';
       generationConfig.responseJsonSchema = request.responseJsonSchema;
-    }
-    if (Object.keys(generationConfig).length > 0) {
-      body.generationConfig = generationConfig;
     }
     if (request.tools && request.tools.length > 0) {
       body.tools = [
@@ -329,34 +695,39 @@ export class GeminiProvider implements AiProvider {
         },
       ];
     }
+    if (Object.keys(generationConfig).length > 0) {
+      body.generationConfig = generationConfig;
+    }
     return body;
   }
 
   private async generate(
     apiKey: string,
     request: AiGenerationRequest,
+    history: AiMessage[] | null,
+    startedAt: number,
   ): Promise<AiGenerationResult> {
     const modelId = normalizeGeminiModelId(request.model);
     if (!modelId) {
-      throw new AiProviderError(
-        'unsupported_model',
-        SAFE_MESSAGES.unsupported_model!,
-      );
+      throw new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found);
     }
+    const contents = buildGeminiContents(request, history);
     const data = await this.requestJson(
       `/models/${encodeURIComponent(modelId)}:generateContent`,
       apiKey,
-      { method: 'POST', body: this.buildRequestBody(request) },
+      { method: 'POST', body: this.buildRequestBody(request, contents) },
     );
-    return this.parseGeneration(data, modelId);
+    return this.parseGeneration(data, modelId, startedAt);
   }
 
   async generateText(
     apiKey: string,
     request: AiGenerationRequest,
   ): Promise<AiGenerationResult> {
+    const startedAt = this.now();
     const { tools: _tools, ...rest } = request;
-    return this.generate(apiKey, rest);
+    const { tools, ...requestWithoutTools } = request;
+    return this.generate(apiKey, requestWithoutTools, null, startedAt);
   }
 
   async generateWithTools(
@@ -369,26 +740,88 @@ export class GeminiProvider implements AiProvider {
         'At least one tool declaration is required for tool generation.',
       );
     }
-    return this.generate(apiKey, request);
+    const startedAt = this.now();
+    const { tools, ...rest } = request;
+    const result = await this.generate(apiKey, rest, null, startedAt);
+    if (result.toolCalls.length === 0) {
+      return result;
+    }
+    const toolResults: AiMessageContent[] = result.toolCalls.map((call, index) => {
+      const toolCallId = call.id ?? `tool-call-${index + 1}`;
+      return {
+        kind: 'toolCall' as const,
+        toolName: call.name,
+        args: call.args,
+        toolCallId,
+      };
+    });
+    const history: AiMessage[] = [
+      {
+        role: 'model',
+        content: toolResults,
+      },
+    ];
+    return this.generate(apiKey, rest, history, startedAt);
+  }
+
+  async generateWithHistory(
+    apiKey: string,
+    request: AiGenerationRequest,
+    history: AiMessage[],
+  ): Promise<AiGenerationResult> {
+    const startedAt = this.now();
+    const { tools, ...rest } = request;
+    return this.generate(apiKey, rest, history, startedAt);
   }
 
   async testConnection(
     apiKey: string,
     model: string,
   ): Promise<AiConnectionTestResult> {
-    const modelInfo = await this.validateModel(apiKey, model);
-    const result = await this.generateText(apiKey, {
-      model: modelInfo.id,
-      prompt: 'Reply with the single word OK.',
-      maxOutputTokens: 16,
-      temperature: 0,
-    });
-    if (!result.text.trim() && result.toolCalls.length === 0) {
-      throw new AiProviderError(
-        'invalid_response',
-        SAFE_MESSAGES.invalid_response!,
-      );
+    const startedAt = this.now();
+    let stage: AiConnectionTestStage = 'model_access';
+    let modelId = normalizeGeminiModelId(model);
+    try {
+      const modelInfo = await this.validateModel(apiKey, model);
+      modelId = modelInfo.id;
+      stage = 'generation';
+      const result = await this.generateText(apiKey, {
+        model: modelInfo.id,
+        prompt: GEMINI_CONNECTION_TEST_PROMPT,
+        maxOutputTokens: GEMINI_CONNECTION_TEST_MAX_OUTPUT_TOKENS,
+      });
+      if (!result.text.trim()) {
+        throw new AiProviderError('invalid_response', SAFE_MESSAGES.invalid_response);
+      }
+      return {
+        ok: true,
+        provider: this.id,
+        model: modelInfo.id,
+        errorCode: null,
+        httpStatus: 200,
+        message: `${this.displayName} connection succeeded with model ${modelInfo.id}.`,
+        failedStage: null,
+        usage: result.usage,
+        durationMs: Math.max(0, Math.round(this.now() - startedAt)),
+        testedAt: new Date(startedAt).toISOString(),
+      };
+    } catch (error) {
+      const providerError =
+        error instanceof AiProviderError
+          ? error
+          : new AiProviderError('unknown', SAFE_MESSAGES.unknown);
+      return {
+        ok: false,
+        provider: this.id,
+        model: modelId,
+        errorCode: providerError.code,
+        httpStatus: providerError.status ?? null,
+        message: providerError.message,
+        failedStage: stage,
+        usage: null,
+        durationMs: Math.max(0, Math.round(this.now() - startedAt)),
+        testedAt: new Date(startedAt).toISOString(),
+      };
     }
-    return { ok: true, model: modelInfo.id, usage: result.usage };
   }
 }

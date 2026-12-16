@@ -64,6 +64,13 @@
       "when": 1797404274188,
       "tag": "0008_thick_toad",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797407867000,
+      "tag": "0009_happy_stryfe",
+      "breakpoints": true
     }
   ]
 }

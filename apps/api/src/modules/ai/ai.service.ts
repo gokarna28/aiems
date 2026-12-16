@@ -25,6 +25,8 @@ import { API_ENV, DRIZZLE_DB } from '../../common/infrastructure.module';
 import { AdminAuditService } from '../admin/admin-audit.service';
 import {
   AiProviderError,
+  type AiConnectionTestResult,
+  type AiConnectionTestStage,
   type AiGenerationRequest,
   type AiGenerationResult,
   type AiModelInfo,
@@ -46,6 +48,8 @@ interface ConfigRow {
   configVersion: string;
   connectionStatus: AiConnectionStatus;
   connectionError: string | null;
+  lastTestErrorCode: string | null;
+  lastTestDurationMs: number | null;
   lastTestedAt: Date | null;
   lastConnectedAt: Date | null;
   updatedAt: Date;
@@ -62,6 +66,8 @@ export interface AiConfigView {
   apiKeyUpdatedAt: string | null;
   connectionStatus: AiConnectionStatus;
   connectionError: string | null;
+  lastTestErrorCode: string | null;
+  lastTestDurationMs: number | null;
   lastTestedAt: string | null;
   lastConnectedAt: string | null;
   updatedAt: string | null;
@@ -75,6 +81,9 @@ export interface AiConnectionTestResponse {
   message: string;
   provider: AiProviderId;
   model: string;
+  httpStatus: number | null;
+  durationMs: number;
+  failedStage: AiConnectionTestStage | null;
   lastTestedAt: string;
   lastConnectedAt: string | null;
 }
@@ -84,6 +93,8 @@ function resetConnectionFields(configVersion: string) {
     configVersion,
     connectionStatus: 'untested' as const,
     connectionError: null,
+    lastTestErrorCode: null,
+    lastTestDurationMs: null,
     lastTestedAt: null,
     lastConnectedAt: null,
   };
@@ -91,6 +102,8 @@ function resetConnectionFields(configVersion: string) {
 
 @Injectable()
 export class AiService {
+  private readonly testsInFlight = new Set<AiProviderId>();
+
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: Database,
     @Inject(API_ENV) private readonly env: ApiEnv,
@@ -140,6 +153,8 @@ export class AiService {
         configVersion: aiProviderConfigs.configVersion,
         connectionStatus: aiProviderConfigs.connectionStatus,
         connectionError: aiProviderConfigs.connectionError,
+        lastTestErrorCode: aiProviderConfigs.lastTestErrorCode,
+        lastTestDurationMs: aiProviderConfigs.lastTestDurationMs,
         lastTestedAt: aiProviderConfigs.lastTestedAt,
         lastConnectedAt: aiProviderConfigs.lastConnectedAt,
         updatedAt: aiProviderConfigs.updatedAt,
@@ -166,6 +181,8 @@ export class AiService {
       apiKeyUpdatedAt: row?.apiKeyUpdatedAt?.toISOString() ?? null,
       connectionStatus: row?.connectionStatus ?? 'untested',
       connectionError: row?.connectionError ?? null,
+      lastTestErrorCode: row?.lastTestErrorCode ?? null,
+      lastTestDurationMs: row?.lastTestDurationMs ?? null,
       lastTestedAt: row?.lastTestedAt?.toISOString() ?? null,
       lastConnectedAt: row?.lastConnectedAt?.toISOString() ?? null,
       updatedAt: row?.updatedAt?.toISOString() ?? null,
@@ -400,6 +417,11 @@ export class AiService {
         'Save a Gemini API key before testing the connection.',
       );
     }
+    if (this.testsInFlight.has(existing.provider)) {
+      throw new ConflictException(
+        'A connection test is already running. Wait for it to finish and try again.',
+      );
+    }
 
     const testedProvider = existing.provider;
     const testedModel = existing.model;
@@ -416,27 +438,99 @@ export class AiService {
         eq(aiProviderConfigs.apiKeyEncrypted, testedCiphertext),
       );
 
-    let testError: unknown = null;
+    this.testsInFlight.add(testedProvider);
     try {
-      await provider.testConnection(apiKey, testedModel);
-    } catch (error) {
-      testError = error;
-    }
+      let result: AiConnectionTestResult;
+      try {
+        result = await provider.testConnection(apiKey, testedModel);
+      } catch (error) {
+        const providerError =
+          error instanceof AiProviderError ? error : null;
+        result = {
+          ok: false,
+          provider: testedProvider,
+          model: testedModel,
+          errorCode: providerError?.code ?? 'unknown',
+          httpStatus: providerError?.status ?? null,
+          message: providerError?.message ?? 'Connection test failed. Try again.',
+          failedStage: null,
+          usage: null,
+          durationMs: 0,
+          testedAt: now.toISOString(),
+        };
+      }
 
-    if (testError === null) {
-      const updated = await this.db
+      const durationMs = Math.max(0, Math.round(result.durationMs));
+
+      if (result.ok) {
+        const updated = await this.db
+          .update(aiProviderConfigs)
+          .set({
+            connectionStatus: 'success',
+            connectionError: null,
+            lastTestErrorCode: null,
+            lastTestDurationMs: durationMs,
+            lastTestedAt: now,
+            lastConnectedAt: now,
+            updatedByUserId: admin.userId,
+            updatedAt: now,
+          })
+          .where(stillCurrent())
+          .returning({ provider: aiProviderConfigs.provider });
+        if (updated.length === 0) {
+          throw new ConflictException(
+            'The AI configuration changed during the connection test. Test the connection again.',
+          );
+        }
+
+        await this.audit.record({
+          actor: admin,
+          action: 'platform.ai.connection_tested',
+          resourceType: 'ai_provider_config',
+          resourceId: testedProvider,
+          ipAddress,
+          metadata: {
+            provider: testedProvider,
+            model: testedModel,
+            success: true,
+            durationMs,
+          },
+        });
+
+        return {
+          success: true,
+          code: null,
+          message:
+            result.message ||
+            `${provider.displayName} connection succeeded with model ${testedModel}.`,
+          provider: testedProvider,
+          model: testedModel,
+          httpStatus: result.httpStatus,
+          durationMs,
+          failedStage: null,
+          lastTestedAt: now.toISOString(),
+          lastConnectedAt: now.toISOString(),
+        };
+      }
+
+      const code = result.errorCode ?? 'unknown';
+      const message = result.message;
+
+      const failedUpdate = await this.db
         .update(aiProviderConfigs)
         .set({
-          connectionStatus: 'success',
-          connectionError: null,
+          enabled: false,
+          connectionStatus: 'failed',
+          connectionError: message,
+          lastTestErrorCode: code,
+          lastTestDurationMs: durationMs,
           lastTestedAt: now,
-          lastConnectedAt: now,
           updatedByUserId: admin.userId,
           updatedAt: now,
         })
         .where(stillCurrent())
         .returning({ provider: aiProviderConfigs.provider });
-      if (updated.length === 0) {
+      if (failedUpdate.length === 0) {
         throw new ConflictException(
           'The AI configuration changed during the connection test. Test the connection again.',
         );
@@ -451,67 +545,29 @@ export class AiService {
         metadata: {
           provider: testedProvider,
           model: testedModel,
-          success: true,
+          success: false,
+          errorCode: code,
+          httpStatus: result.httpStatus,
+          failedStage: result.failedStage,
+          durationMs,
         },
       });
 
       return {
-        success: true,
-        code: null,
-        message: `${provider.displayName} connection succeeded with model ${testedModel}.`,
-        provider: testedProvider,
-        model: testedModel,
-        lastTestedAt: now.toISOString(),
-        lastConnectedAt: now.toISOString(),
-      };
-    }
-
-    const providerError =
-      testError instanceof AiProviderError ? testError : null;
-    const code = providerError?.code ?? 'unknown';
-    const message =
-      providerError?.message ?? 'Connection test failed. Try again.';
-
-    const failedUpdate = await this.db
-      .update(aiProviderConfigs)
-      .set({
-        connectionStatus: 'failed',
-        connectionError: message,
-        lastTestedAt: now,
-        updatedByUserId: admin.userId,
-        updatedAt: now,
-      })
-      .where(stillCurrent())
-      .returning({ provider: aiProviderConfigs.provider });
-    if (failedUpdate.length === 0) {
-      throw new ConflictException(
-        'The AI configuration changed during the connection test. Test the connection again.',
-      );
-    }
-
-    await this.audit.record({
-      actor: admin,
-      action: 'platform.ai.connection_tested',
-      resourceType: 'ai_provider_config',
-      resourceId: testedProvider,
-      ipAddress,
-      metadata: {
-        provider: testedProvider,
-        model: testedModel,
         success: false,
-        errorCode: code,
-      },
-    });
-
-    return {
-      success: false,
-      code,
-      message,
-      provider: testedProvider,
-      model: testedModel,
-      lastTestedAt: now.toISOString(),
-      lastConnectedAt: existing.lastConnectedAt?.toISOString() ?? null,
-    };
+        code,
+        message,
+        provider: testedProvider,
+        model: testedModel,
+        httpStatus: result.httpStatus,
+        durationMs,
+        failedStage: result.failedStage,
+        lastTestedAt: now.toISOString(),
+        lastConnectedAt: existing.lastConnectedAt?.toISOString() ?? null,
+      };
+    } finally {
+      this.testsInFlight.delete(testedProvider);
+    }
   }
 
   async listModels(): Promise<{

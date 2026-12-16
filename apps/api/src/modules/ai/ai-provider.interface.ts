@@ -1,30 +1,45 @@
-import type { AiProviderId } from '@aiem/types';
+import type {
+  AiConnectionStatus,
+  AiMessage,
+  AiProviderId,
+} from '@aiem/types';
 
 export type AiProviderErrorCode =
   | 'invalid_api_key'
-  | 'unsupported_model'
-  | 'rate_limited'
-  | 'quota_exhausted'
-  | 'network_error'
-  | 'provider_unavailable'
+  | 'permission_denied'
+  | 'model_not_found'
   | 'invalid_request'
+  | 'rate_limited'
+  | 'quota_exceeded'
+  | 'provider_unavailable'
+  | 'network_error'
+  | 'dns_error'
+  | 'tls_error'
+  | 'connection_timeout'
+  | 'response_timeout'
   | 'invalid_response'
+  | 'safety_blocked'
   | 'not_configured'
   | 'unknown';
 
-/**
- * Safe provider error. The message is always a fixed, client-safe string.
- * Raw provider responses are never attached or logged.
- */
 export class AiProviderError extends Error {
   readonly code: AiProviderErrorCode;
   readonly status?: number;
+  readonly causeCode?: string;
+  readonly retryAfterMs?: number;
 
-  constructor(code: AiProviderErrorCode, message: string, status?: number) {
+  constructor(
+    code: AiProviderErrorCode,
+    message: string,
+    status?: number,
+    options?: { causeCode?: string; retryAfterMs?: number },
+  ) {
     super(message);
     this.name = 'AiProviderError';
     this.code = code;
     this.status = status;
+    this.causeCode = options?.causeCode;
+    this.retryAfterMs = options?.retryAfterMs;
   }
 }
 
@@ -52,6 +67,8 @@ export interface AiUsageMetadata {
   inputTokens: number | null;
   outputTokens: number | null;
   totalTokens: number | null;
+  cachedTokens: number | null;
+  thinkingTokens: number | null;
 }
 
 export interface AiToolDeclaration {
@@ -82,12 +99,22 @@ export interface AiGenerationResult {
   finishReason: string | null;
   toolCalls: AiToolCall[];
   usage: AiUsageMetadata;
+  durationMs: number;
 }
 
+export type AiConnectionTestStage = 'model_access' | 'generation';
+
 export interface AiConnectionTestResult {
-  ok: true;
+  ok: boolean;
+  provider: AiProviderId;
   model: string;
-  usage: AiUsageMetadata;
+  errorCode: AiProviderErrorCode | null;
+  httpStatus: number | null;
+  message: string;
+  failedStage: AiConnectionTestStage | null;
+  usage: AiUsageMetadata | null;
+  durationMs: number;
+  testedAt: string;
 }
 
 /**
@@ -113,5 +140,11 @@ export interface AiProvider {
   generateWithTools(
     apiKey: string,
     request: AiGenerationRequest,
+  ): Promise<AiGenerationResult>;
+
+  generateWithHistory(
+    apiKey: string,
+    request: AiGenerationRequest,
+    history: AiMessage[],
   ): Promise<AiGenerationResult>;
 }

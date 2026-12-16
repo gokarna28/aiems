@@ -51,6 +51,8 @@ interface AiConfig {
   apiKeyUpdatedAt: string | null;
   connectionStatus: 'untested' | 'success' | 'failed';
   connectionError: string | null;
+  lastTestErrorCode: string | null;
+  lastTestDurationMs: number | null;
   lastTestedAt: string | null;
   lastConnectedAt: string | null;
   updatedAt: string | null;
@@ -75,9 +77,25 @@ interface ConnectionTestResponse {
   success: boolean;
   code: string | null;
   message: string;
+  provider: string;
   model: string;
+  httpStatus: number | null;
+  durationMs: number;
+  failedStage: 'model_access' | 'generation' | null;
   lastTestedAt: string;
   lastConnectedAt: string | null;
+}
+
+function formatDuration(durationMs: number | null): string {
+  if (durationMs === null || !Number.isFinite(durationMs)) return '—';
+  if (durationMs < 1000) return `${Math.round(durationMs)} ms`;
+  return `${(durationMs / 1000).toFixed(1)} s`;
+}
+
+function failedStageLabel(stage: ConnectionTestResponse['failedStage']): string | null {
+  if (stage === 'model_access') return 'Model access check';
+  if (stage === 'generation') return 'Generation check';
+  return null;
 }
 
 interface AdminMe {
@@ -478,10 +496,14 @@ export default function AdminAiSettingsPage() {
                 </div>
                 <div className="mt-1">{testResult.message}</div>
                 <div className="mt-1 text-xs opacity-80">
-                  Provider: {testResult.model} · Tested{' '}
+                  Provider: {prettyLabel(testResult.provider)} · Model:{' '}
+                  {testResult.model} · Duration: {formatDuration(testResult.durationMs)} · Tested{' '}
                   {formatDateTime(testResult.lastTestedAt)}
                   {testResult.lastConnectedAt &&
                     ` · Last success ${formatDateTime(testResult.lastConnectedAt)}`}
+                  {testResult.failedStage &&
+                    ` · Failed at: ${failedStageLabel(testResult.failedStage)}`}
+                  {testResult.code && ` · Error code: ${testResult.code}`}
                 </div>
               </div>
             )}
@@ -625,10 +647,48 @@ export default function AdminAiSettingsPage() {
             </div>
             <div>
               <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                Last test attempt
+              </dt>
+              <dd className="mt-1">{formatDateTime(config?.lastTestedAt ?? null)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
                 Last successful connection test
               </dt>
               <dd className="mt-1">{formatDateTime(config?.lastConnectedAt ?? null)}</dd>
             </div>
+            <div>
+              <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                Response duration
+              </dt>
+              <dd className="mt-1">{formatDuration(config?.lastTestDurationMs ?? null)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                Configuration status
+              </dt>
+              <dd className="mt-1">
+                <Badge
+                  variant={
+                    config?.apiKeyConfigured && config?.encryptionConfigured
+                      ? 'success'
+                      : 'warning'
+                  }
+                >
+                  {config?.apiKeyConfigured && config?.encryptionConfigured
+                    ? 'Configured'
+                    : 'Incomplete'}
+                </Badge>
+              </dd>
+            </div>
+            {config?.connectionStatus === 'failed' && config?.lastTestErrorCode && (
+              <div>
+                <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                  Last error category
+                </dt>
+                <dd className="mt-1 font-mono text-xs">{config.lastTestErrorCode}</dd>
+              </div>
+            )}
             <div>
               <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
                 Last configuration update

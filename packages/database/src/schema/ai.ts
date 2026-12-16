@@ -1,5 +1,6 @@
 import {
   boolean,
+  integer,
   pgTable,
   text,
   timestamp,
@@ -30,6 +31,10 @@ export const aiProviderConfigs = pgTable('ai_provider_configs', {
     .notNull()
     .default('untested'),
   connectionError: text('connection_error'),
+  /** Safe error category from the last failed connection test. */
+  lastTestErrorCode: text('last_test_error_code'),
+  /** Duration of the last connection test in milliseconds. */
+  lastTestDurationMs: integer('last_test_duration_ms'),
   lastTestedAt: timestamp('last_tested_at'),
   lastConnectedAt: timestamp('last_connected_at'),
   updatedByUserId: text('updated_by_user_id').references(() => user.id, {
