@@ -392,7 +392,7 @@ export class AiService {
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: Database,
     @Inject(API_ENV) private readonly env: ApiEnv,
-    private readonly providers: typeof AiProviderFactory,
+    private readonly providers: AiProviderFactory,
     private readonly audit: AdminAuditService,
   ) {
     this.registerDemoTools();
