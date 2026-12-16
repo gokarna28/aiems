@@ -20,7 +20,7 @@ import {
   stores,
   type Database,
 } from '@aiem/database';
-import type { CompletePairingInput } from '@aiem/validation';
+import { normalizeStoreDomain, type CompletePairingInput } from '@aiem/validation';
 import type { ApiEnv } from '../../common/config';
 import { API_ENV, DRIZZLE_DB, REDIS_CLIENT } from '../../common/infrastructure.module';
 import { DEFAULT_STORE_SCOPES } from '../../common/store-scopes';
@@ -91,7 +91,7 @@ export class PairingService {
         consumedAt: storePairingCodes.consumedAt,
         invalidatedAt: storePairingCodes.invalidatedAt,
         storeName: stores.name,
-        storeDomain: stores.domain,
+        storeDomain: stores.normalizedDomain,
         storePlatform: stores.platform,
         storeStatus: stores.status,
         storeOrganizationId: stores.organizationId,
@@ -121,6 +121,19 @@ export class PairingService {
     }
     if (row.storeStatus === 'connected') {
       throw new BadRequestException('This store is already connected.');
+    }
+
+    if (!input.siteUrl || !input.siteUrl.trim()) {
+      throw new BadRequestException('Store website URL is required for pairing.');
+    }
+    const normalizedSiteUrl = normalizeStoreDomain(input.siteUrl);
+    if (!normalizedSiteUrl) {
+      throw new BadRequestException('Invalid store website URL.');
+    }
+    if (normalizedSiteUrl !== row.storeDomain) {
+      throw new BadRequestException(
+        'Store website URL does not match the registered store.',
+      );
     }
 
     const generated = generateStoreCredentials(
@@ -186,7 +199,7 @@ export class PairingService {
         platform: row.storePlatform,
         authMode: 'woocommerce_plugin' as const,
         status: 'connected' as const,
-        externalStoreId: input.siteUrl ?? row.storeDomain,
+        externalStoreId: normalizedSiteUrl,
         scopes,
         connectedAt: now,
         lastVerifiedAt: now,
@@ -216,7 +229,7 @@ export class PairingService {
         resourceId: row.storeId,
         metadataJson: {
           keyPrefix: generated.keyPrefix,
-          siteUrl: input.siteUrl ?? null,
+          siteUrl: normalizedSiteUrl,
           pluginVersion: input.pluginVersion ?? null,
           woocommerceVersion: input.woocommerceVersion ?? null,
         },

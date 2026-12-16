@@ -1,7 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
-  and,
-  asc,
   auditLogs,
   eq,
   member,
@@ -40,6 +38,46 @@ async function uniqueWorkspaceSlug(db: Database, base: string): Promise<string> 
   return `${base.slice(0, 32)}-${Date.now().toString(36)}`;
 }
 
+export class FreePlanConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FreePlanConfigurationError';
+  }
+}
+
+/**
+ * Returns the configured active Free plan. Never falls back to a paid plan.
+ */
+export async function resolveFreePlanId(db: Database): Promise<string> {
+  const rows = await db
+    .select({
+      id: subscriptionPlans.id,
+      isActive: subscriptionPlans.isActive,
+    })
+    .from(subscriptionPlans)
+    .where(eq(subscriptionPlans.code, 'free'))
+    .limit(1);
+
+  const plan = rows[0];
+  if (!plan) {
+    console.error(
+      '[billing-config] Free subscription plan is missing. New signups are blocked.',
+    );
+    throw new FreePlanConfigurationError(
+      'Free subscription plan is not configured.',
+    );
+  }
+  if (!plan.isActive) {
+    console.error(
+      '[billing-config] Free subscription plan is inactive. New signups are blocked.',
+    );
+    throw new FreePlanConfigurationError(
+      'Free subscription plan is inactive.',
+    );
+  }
+  return plan.id;
+}
+
 export interface DefaultWorkspaceUser {
   id: string;
   name?: string | null;
@@ -63,27 +101,7 @@ export async function createDefaultWorkspace(
   const now = new Date();
   const periodEnd = new Date(now.getTime() + PERIOD_DAYS * DAY_MS);
 
-  const freePlanRows = await db
-    .select({ id: subscriptionPlans.id })
-    .from(subscriptionPlans)
-    .where(
-      and(
-        eq(subscriptionPlans.code, 'free'),
-        eq(subscriptionPlans.isActive, true),
-      ),
-    )
-    .limit(1);
-
-  let planId = freePlanRows[0]?.id;
-  if (!planId) {
-    const fallback = await db
-      .select({ id: subscriptionPlans.id })
-      .from(subscriptionPlans)
-      .where(eq(subscriptionPlans.isActive, true))
-      .orderBy(asc(subscriptionPlans.monthlyPriceCents))
-      .limit(1);
-    planId = fallback[0]?.id;
-  }
+  const planId = await resolveFreePlanId(db);
 
   await db.transaction(async (tx) => {
     await tx.insert(organization).values({
@@ -99,15 +117,13 @@ export async function createDefaultWorkspace(
       role: 'owner',
     });
 
-    if (planId) {
-      await tx.insert(subscriptions).values({
-        organizationId: orgId,
-        planId,
-        status: 'active',
-        currentPeriodStart: now,
-        currentPeriodEnd: periodEnd,
-      });
-    }
+    await tx.insert(subscriptions).values({
+      organizationId: orgId,
+      planId,
+      status: 'active',
+      currentPeriodStart: now,
+      currentPeriodEnd: periodEnd,
+    });
 
     await tx.insert(auditLogs).values({
       organizationId: orgId,
@@ -116,7 +132,7 @@ export async function createDefaultWorkspace(
       action: 'organization.created',
       resourceType: 'organization',
       resourceId: orgId,
-      metadataJson: { slug, source: 'signup', planAssigned: planId ? 'auto' : null },
+      metadataJson: { slug, source: 'signup', planAssigned: 'free' },
     });
   });
 

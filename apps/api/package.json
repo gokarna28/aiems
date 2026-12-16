@@ -20,6 +20,7 @@
     "@nestjs/common": "^11.0.12",
     "@nestjs/core": "^11.0.12",
     "@nestjs/platform-express": "^11.0.12",
+    "bullmq": "^5.49.1",
     "dotenv": "^16.5.0",
     "ioredis": "^5.6.1",
     "pg": "^8.15.6",

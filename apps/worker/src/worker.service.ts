@@ -6,6 +6,7 @@ import {
   processAnalyticsJob,
   processNotificationJob,
   processSyncJob,
+  processWebhookJob,
 } from './processors/stubs';
 
 @Injectable()
@@ -32,12 +33,14 @@ export class WorkerRuntimeService implements OnModuleInit, OnModuleDestroy {
       new Queue(QUEUE_NAMES.SYNC, { connection: this.connection, defaultJobOptions }),
       new Queue(QUEUE_NAMES.ANALYTICS, { connection: this.connection, defaultJobOptions }),
       new Queue(QUEUE_NAMES.NOTIFICATIONS, { connection: this.connection, defaultJobOptions }),
+      new Queue(QUEUE_NAMES.WEBHOOKS, { connection: this.connection, defaultJobOptions }),
     ];
 
     this.workers = [
       new Worker(QUEUE_NAMES.SYNC, processSyncJob, { connection: this.connection }),
       new Worker(QUEUE_NAMES.ANALYTICS, processAnalyticsJob, { connection: this.connection }),
       new Worker(QUEUE_NAMES.NOTIFICATIONS, processNotificationJob, { connection: this.connection }),
+      new Worker(QUEUE_NAMES.WEBHOOKS, processWebhookJob, { connection: this.connection }),
     ];
 
     this.logger.log(

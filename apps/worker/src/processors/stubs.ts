@@ -20,6 +20,14 @@ export interface NotificationJobPayload {
   title: string;
 }
 
+export interface WebhookJobPayload {
+  eventRowId: string;
+  organizationId: string;
+  storeId: string;
+  eventId: string;
+  eventType: string;
+}
+
 export async function processSyncJob(job: Job<SyncJobPayload>) {
   return {
     queue: QUEUE_NAMES.SYNC,
@@ -48,6 +56,17 @@ export async function processNotificationJob(
     jobId: job.id,
     organizationId: job.data.organizationId,
     channel: job.data.channel,
+    status: 'phase1_stub_acknowledged',
+  };
+}
+
+export async function processWebhookJob(job: Job<WebhookJobPayload>) {
+  return {
+    queue: QUEUE_NAMES.WEBHOOKS,
+    jobId: job.id,
+    organizationId: job.data.organizationId,
+    storeId: job.data.storeId,
+    eventId: job.data.eventId,
     status: 'phase1_stub_acknowledged',
   };
 }

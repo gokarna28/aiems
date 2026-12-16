@@ -197,6 +197,7 @@ export const QUEUE_NAMES = {
   SYNC: 'sync',
   ANALYTICS: 'analytics',
   NOTIFICATIONS: 'notifications',
+  WEBHOOKS: 'webhooks',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];

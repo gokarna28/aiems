@@ -103,4 +103,24 @@ describe('StoresService (unit)', () => {
       }),
     ).rejects.toThrow('already registered to another organization');
   });
+
+  it('does not return a store owned by another organization', async () => {
+    const db = { select: jest.fn().mockReturnValue(makeChain([])) };
+    const service = new StoresService(db as never);
+    await expect(
+      service.getStore(ctx, '11111111-1111-4111-8111-111111111111'),
+    ).rejects.toThrow('Store not found in organization');
+  });
+
+  it('does not generate a pairing code for a store owned by another organization', async () => {
+    const db = {
+      select: jest.fn().mockReturnValue(makeChain([])),
+      transaction: jest.fn(),
+    };
+    const service = new StoresService(db as never);
+    await expect(
+      service.generatePairingCode(ctx, '11111111-1111-4111-8111-111111111111'),
+    ).rejects.toThrow('Store not found in organization');
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
 });

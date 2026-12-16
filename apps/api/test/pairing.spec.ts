@@ -14,6 +14,8 @@ const ENV = {
   WEB_URL: 'http://localhost:3000',
   STRIPE_SECRET_KEY: '',
   STRIPE_WEBHOOK_SECRET: '',
+  FORAGER_ACCOUNT_ID: '',
+  FORAGER_API_KEY: '',
 };
 
 function selectChain(result: unknown[]) {
@@ -100,6 +102,81 @@ describe('PairingService (unit)', () => {
     expect((caught as HttpException).getStatus()).toBe(429);
   });
 
+  it('rejects a website URL that does not match the registered store', async () => {
+    const db = {
+      select: jest.fn().mockReturnValue(selectChain([codeRow()])),
+      transaction: jest.fn(),
+    };
+    const service = new PairingService(
+      db as never,
+      ENV,
+      redisMock([1, 1]) as never,
+    );
+    await expect(
+      service.complete(
+        { code: 'AIEM-AAAA-BBBB-CCCC', siteUrl: 'https://other.example.com' },
+        '127.0.0.1',
+      ),
+    ).rejects.toThrow('does not match the registered store');
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed website URL before issuing credentials', async () => {
+    const db = {
+      select: jest.fn().mockReturnValue(selectChain([codeRow()])),
+      transaction: jest.fn(),
+    };
+    const service = new PairingService(
+      db as never,
+      ENV,
+      redisMock([1, 1]) as never,
+    );
+    await expect(
+      service.complete(
+        { code: 'AIEM-AAAA-BBBB-CCCC', siteUrl: 'not a url' },
+        '127.0.0.1',
+      ),
+    ).rejects.toThrow('Invalid store website URL');
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing website URL before issuing credentials', async () => {
+    const db = {
+      select: jest.fn().mockReturnValue(selectChain([codeRow()])),
+      transaction: jest.fn(),
+    };
+    const service = new PairingService(
+      db as never,
+      ENV,
+      redisMock([1, 1]) as never,
+    );
+    await expect(
+      service.complete({ code: 'AIEM-AAAA-BBBB-CCCC' }, '127.0.0.1'),
+    ).rejects.toThrow('Store website URL is required');
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a code whose organization does not own the store', async () => {
+    const db = {
+      select: jest
+        .fn()
+        .mockReturnValue(selectChain([codeRow({ organizationId: 'other-org' })])),
+      transaction: jest.fn(),
+    };
+    const service = new PairingService(
+      db as never,
+      ENV,
+      redisMock([1, 1]) as never,
+    );
+    await expect(
+      service.complete(
+        { code: 'AIEM-AAAA-BBBB-CCCC', siteUrl: 'https://shop.example.com' },
+        '127.0.0.1',
+      ),
+    ).rejects.toThrow('Invalid or expired pairing code');
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
+
   it('pairs a pending store, consumes the code, and returns credentials once', async () => {
     const dbSelect = jest.fn().mockReturnValue(selectChain([codeRow()]));
     const updateTables: unknown[] = [];
@@ -142,7 +219,7 @@ describe('PairingService (unit)', () => {
     const result = await service.complete(
       {
         code: 'AIEM-AAAA-BBBB-CCCC',
-        siteUrl: 'https://shop.example.com',
+        siteUrl: 'https://www.Shop.Example.com/store',
         pluginVersion: '0.1.0',
       },
       '127.0.0.1',
