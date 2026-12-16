@@ -1,14 +1,17 @@
 import {
   BadGatewayException,
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import type { AdminContext, AiConnectionStatus, AiProviderId } from '@aiem/types';
 import { decryptSecret, encryptSecret } from '@aiem/auth/credentials';
 import {
   aiProviderConfigs,
+  and,
   eq,
   user as userTable,
   type Database,
@@ -40,6 +43,7 @@ interface ConfigRow {
   enabled: boolean;
   apiKeyEncrypted: string | null;
   apiKeyUpdatedAt: Date | null;
+  configVersion: string;
   connectionStatus: AiConnectionStatus;
   connectionError: string | null;
   lastTestedAt: Date | null;
@@ -73,6 +77,16 @@ export interface AiConnectionTestResponse {
   model: string;
   lastTestedAt: string;
   lastConnectedAt: string | null;
+}
+
+function resetConnectionFields(configVersion: string) {
+  return {
+    configVersion,
+    connectionStatus: 'untested' as const,
+    connectionError: null,
+    lastTestedAt: null,
+    lastConnectedAt: null,
+  };
 }
 
 @Injectable()
@@ -123,6 +137,7 @@ export class AiService {
         enabled: aiProviderConfigs.enabled,
         apiKeyEncrypted: aiProviderConfigs.apiKeyEncrypted,
         apiKeyUpdatedAt: aiProviderConfigs.apiKeyUpdatedAt,
+        configVersion: aiProviderConfigs.configVersion,
         connectionStatus: aiProviderConfigs.connectionStatus,
         connectionError: aiProviderConfigs.connectionError,
         lastTestedAt: aiProviderConfigs.lastTestedAt,
@@ -177,49 +192,81 @@ export class AiService {
     const existing = await this.getRow(providerId);
     const currentModel = existing?.model ?? this.defaultModel();
     const nextModel = input.model ?? currentModel;
-    const nextEnabled = input.enabled ?? existing?.enabled ?? false;
+    const modelChanged = nextModel !== currentModel;
+    const wantsEnabled = input.enabled === true;
 
-    if (nextEnabled && !existing?.apiKeyEncrypted) {
-      throw new BadRequestException(
-        'Save a Gemini API key before enabling AI.',
-      );
+    if (wantsEnabled) {
+      if (!existing?.apiKeyEncrypted) {
+        throw new BadRequestException(
+          'Save a Gemini API key before enabling AI.',
+        );
+      }
+      if (modelChanged) {
+        throw new BadRequestException(
+          'Changing the model disables AI. Test the connection with the new model before enabling AI.',
+        );
+      }
+      if (
+        existing.connectionStatus !== 'success' ||
+        !existing.lastConnectedAt
+      ) {
+        throw new BadRequestException(
+          'Test the connection successfully with the saved key and model before enabling AI.',
+        );
+      }
     }
 
-    const configChanged =
-      nextModel !== currentModel ||
-      (existing !== null && providerId !== existing.provider);
+    const nextEnabled = modelChanged
+      ? false
+      : (input.enabled ?? existing?.enabled ?? false);
+    const nextVersion = modelChanged
+      ? randomUUID()
+      : (existing?.configVersion ?? randomUUID());
     const now = new Date();
 
-    const resetFields = configChanged
-      ? {
-          connectionStatus: 'untested' as const,
-          connectionError: null,
-          lastTestedAt: null,
-          lastConnectedAt: null,
-        }
-      : {};
-
-    await this.db
-      .insert(aiProviderConfigs)
-      .values({
-        provider: providerId,
+    if (existing) {
+      const patch = {
         model: nextModel,
         enabled: nextEnabled,
         updatedByUserId: admin.userId,
-        createdAt: now,
         updatedAt: now,
-        ...resetFields,
-      })
-      .onConflictDoUpdate({
-        target: aiProviderConfigs.provider,
-        set: {
+        ...(modelChanged ? resetConnectionFields(nextVersion) : {}),
+      };
+      const updated = await this.db
+        .update(aiProviderConfigs)
+        .set(patch)
+        .where(
+          and(
+            eq(aiProviderConfigs.provider, providerId),
+            eq(aiProviderConfigs.configVersion, existing.configVersion),
+          ),
+        )
+        .returning({ provider: aiProviderConfigs.provider });
+      if (updated.length === 0) {
+        throw new ConflictException(
+          'AI configuration changed during the update. Reload the page and try again.',
+        );
+      }
+    } else {
+      const inserted = await this.db
+        .insert(aiProviderConfigs)
+        .values({
+          provider: providerId,
           model: nextModel,
           enabled: nextEnabled,
           updatedByUserId: admin.userId,
+          createdAt: now,
           updatedAt: now,
-          ...resetFields,
-        },
-      });
+          ...resetConnectionFields(nextVersion),
+        })
+        .onConflictDoNothing()
+        .returning({ provider: aiProviderConfigs.provider });
+      if (inserted.length === 0) {
+        throw new ConflictException(
+          'AI configuration changed during the update. Reload the page and try again.',
+        );
+      }
+    }
 
     await this.audit.record({
       actor: admin,
@@ -255,37 +302,32 @@ export class AiService {
     const existing = await this.getRow(DEFAULT_PROVIDER);
     const now = new Date();
     const model = existing?.model ?? this.defaultModel();
-    const enabled = existing?.enabled ?? false;
     const replaced = Boolean(existing?.apiKeyEncrypted);
-
-    const resetFields = {
-      connectionStatus: 'untested' as const,
-      connectionError: null,
-      lastTestedAt: null,
-      lastConnectedAt: null,
-    };
+    const nextVersion = randomUUID();
+    const reset = resetConnectionFields(nextVersion);
 
     await this.db
       .insert(aiProviderConfigs)
       .values({
         provider: DEFAULT_PROVIDER,
         model,
-        enabled,
+        enabled: false,
         apiKeyEncrypted: encrypted,
         apiKeyUpdatedAt: now,
         updatedByUserId: admin.userId,
         createdAt: now,
         updatedAt: now,
-        ...resetFields,
+        ...reset,
       })
       .onConflictDoUpdate({
         target: aiProviderConfigs.provider,
         set: {
           apiKeyEncrypted: encrypted,
           apiKeyUpdatedAt: now,
+          enabled: false,
           updatedByUserId: admin.userId,
           updatedAt: now,
-          ...resetFields,
+          ...reset,
         },
       });
 
@@ -301,6 +343,7 @@ export class AiService {
         provider: DEFAULT_PROVIDER,
         apiKeyConfigured: true,
         replaced,
+        enabled: false,
       },
     });
 
@@ -317,16 +360,14 @@ export class AiService {
       throw new BadRequestException('No AI API key is configured.');
     }
     const now = new Date();
+    const nextVersion = randomUUID();
     await this.db
       .update(aiProviderConfigs)
       .set({
         apiKeyEncrypted: null,
         apiKeyUpdatedAt: null,
         enabled: false,
-        connectionStatus: 'untested',
-        connectionError: null,
-        lastTestedAt: null,
-        lastConnectedAt: null,
+        ...resetConnectionFields(nextVersion),
         updatedByUserId: admin.userId,
         updatedAt: now,
       })
@@ -360,14 +401,30 @@ export class AiService {
       );
     }
 
-    const apiKey = this.decryptStoredKey(existing.apiKeyEncrypted);
-    const provider = this.providers.get(existing.provider);
-    const model = existing.model;
+    const testedProvider = existing.provider;
+    const testedModel = existing.model;
+    const testedVersion = existing.configVersion;
+    const testedCiphertext = existing.apiKeyEncrypted;
+    const apiKey = this.decryptStoredKey(testedCiphertext);
+    const provider = this.providers.get(testedProvider);
     const now = new Date();
+    const stillCurrent = () =>
+      and(
+        eq(aiProviderConfigs.provider, testedProvider),
+        eq(aiProviderConfigs.configVersion, testedVersion),
+        eq(aiProviderConfigs.model, testedModel),
+        eq(aiProviderConfigs.apiKeyEncrypted, testedCiphertext),
+      );
 
+    let testError: unknown = null;
     try {
-      await provider.testConnection(apiKey, model);
-      await this.db
+      await provider.testConnection(apiKey, testedModel);
+    } catch (error) {
+      testError = error;
+    }
+
+    if (testError === null) {
+      const updated = await this.db
         .update(aiProviderConfigs)
         .set({
           connectionStatus: 'success',
@@ -377,17 +434,23 @@ export class AiService {
           updatedByUserId: admin.userId,
           updatedAt: now,
         })
-        .where(eq(aiProviderConfigs.provider, existing.provider));
+        .where(stillCurrent())
+        .returning({ provider: aiProviderConfigs.provider });
+      if (updated.length === 0) {
+        throw new ConflictException(
+          'The AI configuration changed during the connection test. Test the connection again.',
+        );
+      }
 
       await this.audit.record({
         actor: admin,
         action: 'platform.ai.connection_tested',
         resourceType: 'ai_provider_config',
-        resourceId: existing.provider,
+        resourceId: testedProvider,
         ipAddress,
         metadata: {
-          provider: existing.provider,
-          model,
+          provider: testedProvider,
+          model: testedModel,
           success: true,
         },
       });
@@ -395,55 +458,60 @@ export class AiService {
       return {
         success: true,
         code: null,
-        message: `${provider.displayName} connection succeeded with model ${model}.`,
-        provider: existing.provider,
-        model,
+        message: `${provider.displayName} connection succeeded with model ${testedModel}.`,
+        provider: testedProvider,
+        model: testedModel,
         lastTestedAt: now.toISOString(),
         lastConnectedAt: now.toISOString(),
       };
-    } catch (error) {
-      const providerError =
-        error instanceof AiProviderError ? error : null;
-      const code = providerError?.code ?? 'unknown';
-      const message =
-        providerError?.message ?? 'Connection test failed. Try again.';
-
-      await this.db
-        .update(aiProviderConfigs)
-        .set({
-          connectionStatus: 'failed',
-          connectionError: message,
-          lastTestedAt: now,
-          updatedByUserId: admin.userId,
-          updatedAt: now,
-        })
-        .where(eq(aiProviderConfigs.provider, existing.provider));
-
-      await this.audit.record({
-        actor: admin,
-        action: 'platform.ai.connection_tested',
-        resourceType: 'ai_provider_config',
-        resourceId: existing.provider,
-        ipAddress,
-        metadata: {
-          provider: existing.provider,
-          model,
-          success: false,
-          errorCode: code,
-        },
-      });
-
-      return {
-        success: false,
-        code,
-        message,
-        provider: existing.provider,
-        model,
-        lastTestedAt: now.toISOString(),
-        lastConnectedAt:
-          existing.lastConnectedAt?.toISOString() ?? null,
-      };
     }
+
+    const providerError =
+      testError instanceof AiProviderError ? testError : null;
+    const code = providerError?.code ?? 'unknown';
+    const message =
+      providerError?.message ?? 'Connection test failed. Try again.';
+
+    const failedUpdate = await this.db
+      .update(aiProviderConfigs)
+      .set({
+        connectionStatus: 'failed',
+        connectionError: message,
+        lastTestedAt: now,
+        updatedByUserId: admin.userId,
+        updatedAt: now,
+      })
+      .where(stillCurrent())
+      .returning({ provider: aiProviderConfigs.provider });
+    if (failedUpdate.length === 0) {
+      throw new ConflictException(
+        'The AI configuration changed during the connection test. Test the connection again.',
+      );
+    }
+
+    await this.audit.record({
+      actor: admin,
+      action: 'platform.ai.connection_tested',
+      resourceType: 'ai_provider_config',
+      resourceId: testedProvider,
+      ipAddress,
+      metadata: {
+        provider: testedProvider,
+        model: testedModel,
+        success: false,
+        errorCode: code,
+      },
+    });
+
+    return {
+      success: false,
+      code,
+      message,
+      provider: testedProvider,
+      model: testedModel,
+      lastTestedAt: now.toISOString(),
+      lastConnectedAt: existing.lastConnectedAt?.toISOString() ?? null,
+    };
   }
 
   async listModels(): Promise<{
@@ -474,6 +542,27 @@ export class AiService {
     }
   }
 
+  private assertReadyForGeneration(row: ConfigRow | null): ConfigRow & {
+    apiKeyEncrypted: string;
+  } {
+    if (!row?.apiKeyEncrypted) {
+      throw new ServiceUnavailableException(
+        'AI provider credentials are not configured.',
+      );
+    }
+    if (!row.enabled) {
+      throw new ServiceUnavailableException(
+        'AI is disabled. Enable it in Admin settings before generating.',
+      );
+    }
+    if (row.connectionStatus !== 'success' || !row.lastConnectedAt) {
+      throw new ServiceUnavailableException(
+        'AI connection has not been tested successfully. Test the connection in Admin settings before generating.',
+      );
+    }
+    return row as ConfigRow & { apiKeyEncrypted: string };
+  }
+
   /**
    * Internal service-level generation for the future central AI orchestrator.
    * It uses the saved provider configuration and the configured model.
@@ -481,44 +570,28 @@ export class AiService {
   async generateText(
     request: Omit<AiGenerationRequest, 'model'>,
   ): Promise<AiGenerationResult> {
-    const existing = await this.getRow(DEFAULT_PROVIDER);
-    if (!existing?.apiKeyEncrypted) {
-      throw new ServiceUnavailableException(
-        'AI provider credentials are not configured.',
-      );
-    }
-    if (!existing.enabled) {
-      throw new ServiceUnavailableException(
-        'AI is disabled. Enable it in Admin settings before generating.',
-      );
-    }
-    const apiKey = this.decryptStoredKey(existing.apiKeyEncrypted);
-    const provider = this.providers.get(existing.provider);
+    const row = this.assertReadyForGeneration(
+      await this.getRow(DEFAULT_PROVIDER),
+    );
+    const apiKey = this.decryptStoredKey(row.apiKeyEncrypted);
+    const provider = this.providers.get(row.provider);
     return provider.generateText(apiKey, {
       ...request,
-      model: existing.model,
+      model: row.model,
     });
   }
 
   async generateWithTools(
     request: Omit<AiGenerationRequest, 'model'>,
   ): Promise<AiGenerationResult> {
-    const existing = await this.getRow(DEFAULT_PROVIDER);
-    if (!existing?.apiKeyEncrypted) {
-      throw new ServiceUnavailableException(
-        'AI provider credentials are not configured.',
-      );
-    }
-    if (!existing.enabled) {
-      throw new ServiceUnavailableException(
-        'AI is disabled. Enable it in Admin settings before generating.',
-      );
-    }
-    const apiKey = this.decryptStoredKey(existing.apiKeyEncrypted);
-    const provider = this.providers.get(existing.provider);
+    const row = this.assertReadyForGeneration(
+      await this.getRow(DEFAULT_PROVIDER),
+    );
+    const apiKey = this.decryptStoredKey(row.apiKeyEncrypted);
+    const provider = this.providers.get(row.provider);
     return provider.generateWithTools(apiKey, {
       ...request,
-      model: existing.model,
+      model: row.model,
     });
   }
 }

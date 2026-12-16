@@ -56,8 +56,10 @@ configuration. If empty, AIEMS uses `gemini-3.8-flash`.
    it validates the model and sends a minimal generation request.
 8. After a successful test, click **Enable AI**.
 
-Saving a key does not mark the connection as successful. Connection status only
-changes after a real test.
+Saving, replacing, or removing a key does not mark the connection as successful.
+Connection status only changes after a real test. AI is disabled when the key or
+model changes, and AI can be enabled only after a successful connection test for
+the currently saved provider, key, and model.
 
 ## 4. Test the connection
 
@@ -78,14 +80,20 @@ the last successful connection time.
 
 Edit the **Gemini model ID** field or pick a model from **Load models**, then
 click **Save configuration**. No code change is needed. Changing the model
-resets the connection test status to **Not tested** until you test again.
+resets the connection test status to **Not tested**, clears the last successful
+test time, and disables AI until you test again and enable AI. Changing an
+unrelated setting keeps a valid connection test.
 
 ## 6. Rotate or remove credentials
 
 - **Rotate**: enter a new key in the API key field and click **Replace API key**.
-  The old key is replaced and the connection status resets to **Not tested**.
+  The old key is replaced, AI is disabled, and the connection status resets to
+  **Not tested**. Test the new key before you enable AI again.
 - **Remove**: click **Remove API key**. The stored ciphertext is deleted, AI is
   disabled, and the connection status resets.
+- An older connection test cannot mark a newer key or model as connected. The
+  server checks a non-secret configuration version before it saves a test
+  result.
 - All changes are written to the audit log. Audit metadata never includes the
   key or encrypted key.
 

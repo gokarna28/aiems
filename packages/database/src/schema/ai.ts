@@ -18,6 +18,13 @@ export const aiProviderConfigs = pgTable('ai_provider_configs', {
   enabled: boolean('enabled').notNull().default(false),
   apiKeyEncrypted: text('api_key_encrypted'),
   apiKeyUpdatedAt: timestamp('api_key_updated_at'),
+  /**
+   * Non-secret revision token for the tested configuration. It changes when
+   * the API key or model changes. It lets a connection test detect a stale
+   * result and stop the old test from marking a newer configuration as
+   * connected.
+   */
+  configVersion: text('config_version').notNull().default('initial'),
   connectionStatus: text('connection_status')
     .$type<AiConnectionStatus>()
     .notNull()

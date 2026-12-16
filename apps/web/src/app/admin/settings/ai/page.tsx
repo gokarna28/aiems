@@ -185,11 +185,21 @@ export default function AdminAiSettingsPage() {
     });
   };
 
-  const handleSaveConfiguration = () =>
-    patchConfig(
-      { provider, model: model.trim(), enabled: config?.enabled ?? false },
-      'AI configuration saved.',
+  const handleSaveConfiguration = () => {
+    const modelChanged = Boolean(
+      config && model.trim() !== config.model,
     );
+    return patchConfig(
+      {
+        provider,
+        model: model.trim(),
+        enabled: modelChanged ? false : (config?.enabled ?? false),
+      },
+      modelChanged
+        ? 'AI configuration saved and AI disabled. Test the connection with the new model before enabling AI.'
+        : 'AI configuration saved.',
+    );
+  };
 
   const handleSaveApiKey = () =>
     runAction('api-key', async () => {
@@ -435,7 +445,15 @@ export default function AdminAiSettingsPage() {
                     )
                   }
                   disabled={
-                    !canManage || !config?.apiKeyConfigured || busy !== null
+                    !canManage ||
+                    !config?.apiKeyConfigured ||
+                    config?.connectionStatus !== 'success' ||
+                    busy !== null
+                  }
+                  title={
+                    config?.connectionStatus === 'success'
+                      ? undefined
+                      : 'Test the connection successfully before enabling AI.'
                   }
                 >
                   <Power className="mr-2 h-4 w-4" />

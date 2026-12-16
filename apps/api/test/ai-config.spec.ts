@@ -23,6 +23,7 @@ jest.mock('@aiem/auth', () => {
 
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   ServiceUnavailableException,
   UnauthorizedException,
@@ -68,12 +69,15 @@ const ADMIN: AdminContext = {
   platformRole: 'super_admin',
 };
 
+const CONNECTED_AT = new Date('2026-12-16T09:00:00.000Z');
+
 interface FakeRow {
   provider: AiProviderId;
   model: string;
   enabled: boolean;
   apiKeyEncrypted: string | null;
   apiKeyUpdatedAt: Date | null;
+  configVersion: string;
   connectionStatus: AiConnectionStatus;
   connectionError: string | null;
   lastTestedAt: Date | null;
@@ -90,6 +94,7 @@ function baseRow(overrides: Partial<FakeRow> = {}): FakeRow {
     enabled: false,
     apiKeyEncrypted: null,
     apiKeyUpdatedAt: null,
+    configVersion: 'initial',
     connectionStatus: 'untested',
     connectionError: null,
     lastTestedAt: null,
@@ -101,8 +106,54 @@ function baseRow(overrides: Partial<FakeRow> = {}): FakeRow {
   };
 }
 
+/**
+ * Minimal evaluator for the Drizzle eq/and conditions used by AiService.
+ * It walks SQL queryChunks and pairs each column reference with its parameter.
+ */
+function extractConditions(condition: unknown): Array<[string, unknown]> {
+  const pairs: Array<[string, unknown]> = [];
+  let pendingColumn: string | null = null;
+  const walk = (node: unknown): void => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if ('brand' in obj && 'value' in obj && 'encoder' in obj) {
+      if (pendingColumn !== null) {
+        pairs.push([pendingColumn, obj.value]);
+        pendingColumn = null;
+      }
+      return;
+    }
+    if (typeof obj.name === 'string' && typeof obj.dataType === 'string') {
+      pendingColumn = obj.name;
+      return;
+    }
+    if (Array.isArray(obj.queryChunks)) obj.queryChunks.forEach(walk);
+  };
+  walk(condition);
+  return pairs;
+}
+
+function matchesCondition(condition: unknown, row: FakeRow): boolean {
+  if (!condition) return true;
+  for (const [column, value] of extractConditions(condition)) {
+    if (column === 'provider' && row.provider !== value) return false;
+    if (column === 'model' && row.model !== value) return false;
+    if (column === 'config_version' && row.configVersion !== value) return false;
+    if (column === 'api_key_encrypted' && row.apiKeyEncrypted !== value) return false;
+  }
+  return true;
+}
+
 function createFakeDb(initial: Partial<FakeRow> | null = null) {
   let row: FakeRow | null = initial ? baseRow(initial) : null;
+  let beforeUpdate:
+    | ((current: FakeRow | null) => FakeRow | null | undefined)
+    | null = null;
+
   const db = {
     select: jest.fn().mockImplementation(() => {
       const chain: Record<string, unknown> = {};
@@ -116,25 +167,53 @@ function createFakeDb(initial: Partial<FakeRow> | null = null) {
       return chain;
     }),
     insert: jest.fn().mockImplementation(() => ({
-      values: (values: Record<string, unknown>) => ({
-        onConflictDoUpdate: ({ set }: { set: Record<string, unknown> }) => {
-          if (!row) {
-            row = baseRow({
-              ...(values as Partial<FakeRow>),
-              updatedByEmail: 'admin@example.com',
-            });
-          } else {
-            row = { ...row, ...(set as Partial<FakeRow>) };
-          }
-          return Promise.resolve();
-        },
-      }),
+      values: (values: Record<string, unknown>) => {
+        const insertRow = () => {
+          if (row) return [];
+          row = baseRow({
+            ...(values as Partial<FakeRow>),
+            updatedByEmail: 'admin@example.com',
+          });
+          return [row];
+        };
+        return {
+          onConflictDoUpdate: ({ set }: { set: Record<string, unknown> }) => {
+            if (!row) {
+              row = baseRow({
+                ...(values as Partial<FakeRow>),
+                updatedByEmail: 'admin@example.com',
+              });
+            } else {
+              row = { ...row, ...(set as Partial<FakeRow>) };
+            }
+            return Promise.resolve();
+          },
+          onConflictDoNothing: () => ({
+            returning: () => Promise.resolve(insertRow()),
+          }),
+          returning: () => Promise.resolve(insertRow()),
+        };
+      },
     })),
     update: jest.fn().mockImplementation(() => ({
       set: (patch: Record<string, unknown>) => ({
-        where: () => {
-          if (row) row = { ...row, ...(patch as Partial<FakeRow>) };
-          return Promise.resolve();
+        where: (condition: unknown) => {
+          const execute = () => {
+            if (beforeUpdate) {
+              const hook = beforeUpdate;
+              beforeUpdate = null;
+              const next = hook(row);
+              if (next !== undefined) row = next;
+            }
+            if (!row || !matchesCondition(condition, row)) return [];
+            row = { ...row, ...(patch as Partial<FakeRow>) };
+            return [row];
+          };
+          return {
+            returning: () => Promise.resolve(execute()),
+            then: (resolve: unknown, reject: unknown) =>
+              Promise.resolve().then(execute).then(resolve as never, reject as never),
+          };
         },
       }),
     })),
@@ -142,6 +221,14 @@ function createFakeDb(initial: Partial<FakeRow> | null = null) {
   return {
     db: db as never,
     getRow: () => row,
+    setRow: (next: FakeRow | null) => {
+      row = next;
+    },
+    interceptNextUpdate: (
+      hook: (current: FakeRow | null) => FakeRow | null | undefined,
+    ) => {
+      beforeUpdate = hook;
+    },
   };
 }
 
@@ -160,7 +247,14 @@ function makeService(
     factory,
     audit as never,
   );
-  return { service, getRow: fake.getRow, audit, factory };
+  return {
+    service,
+    getRow: fake.getRow,
+    setRow: fake.setRow,
+    interceptNextUpdate: fake.interceptNextUpdate,
+    audit,
+    factory,
+  };
 }
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -168,6 +262,32 @@ function jsonResponse(status: number, body: unknown): Response {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+function modelMetadataResponse() {
+  return jsonResponse(200, {
+    name: 'models/gemini-3.8-flash',
+    supportedGenerationMethods: ['generateContent'],
+  });
+}
+
+function generationOkResponse(text = 'OK') {
+  return jsonResponse(200, {
+    candidates: [
+      { content: { parts: [{ text }] }, finishReason: 'STOP' },
+    ],
+    usageMetadata: {
+      promptTokenCount: 3,
+      candidatesTokenCount: 2,
+      totalTokenCount: 5,
+    },
+  });
+}
+
+function mockSuccessfulTest(fetchMock: jest.Mock) {
+  fetchMock
+    .mockResolvedValueOnce(modelMetadataResponse())
+    .mockResolvedValueOnce(generationOkResponse());
 }
 
 const originalFetch = globalThis.fetch;
@@ -240,13 +360,15 @@ describe('AiService credential security', () => {
     expect(auditText).not.toContain(stored!.apiKeyEncrypted!);
   });
 
-  it('supports safe credential replacement and resets connection status', async () => {
+  it('replaces the credential, disables AI, and invalidates the previous test', async () => {
     const { service, getRow, audit } = makeService({
       initial: {
         apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
         enabled: true,
         connectionStatus: 'success',
-        lastConnectedAt: new Date('2026-12-16T09:00:00.000Z'),
+        lastTestedAt: CONNECTED_AT,
+        lastConnectedAt: CONNECTED_AT,
+        configVersion: 'version-one',
       },
     });
 
@@ -257,9 +379,14 @@ describe('AiService credential security', () => {
 
     const stored = getRow();
     expect(decryptSecret(stored!.apiKeyEncrypted!, AI_KEY)).toBe(SECRET_TWO);
+    expect(stored!.enabled).toBe(false);
     expect(stored!.connectionStatus).toBe('untested');
+    expect(stored!.lastTestedAt).toBeNull();
     expect(stored!.lastConnectedAt).toBeNull();
+    expect(stored!.configVersion).not.toBe('version-one');
     expect(result.apiKeyConfigured).toBe(true);
+    expect(result.enabled).toBe(false);
+    expect(result.connectionStatus).toBe('untested');
 
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'platform.ai.api_key.replaced' }),
@@ -269,13 +396,15 @@ describe('AiService credential security', () => {
     expect(auditText).not.toContain(SECRET_TWO);
   });
 
-  it('removes the credential and disables AI', async () => {
+  it('removes the credential, disables AI, and clears the connection test', async () => {
     const { service, getRow, audit } = makeService({
       initial: {
         apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
         enabled: true,
         connectionStatus: 'success',
-        lastConnectedAt: new Date('2026-12-16T09:00:00.000Z'),
+        lastTestedAt: CONNECTED_AT,
+        lastConnectedAt: CONNECTED_AT,
+        configVersion: 'version-one',
       },
     });
 
@@ -285,6 +414,9 @@ describe('AiService credential security', () => {
     expect(stored!.apiKeyEncrypted).toBeNull();
     expect(stored!.enabled).toBe(false);
     expect(stored!.connectionStatus).toBe('untested');
+    expect(stored!.lastTestedAt).toBeNull();
+    expect(stored!.lastConnectedAt).toBeNull();
+    expect(stored!.configVersion).not.toBe('version-one');
     expect(result.apiKeyConfigured).toBe(false);
     expect(result.apiKeyMasked).toBeNull();
     expect(JSON.stringify(result)).not.toContain(SECRET);
@@ -327,8 +459,8 @@ describe('AiService credential security', () => {
   });
 });
 
-describe('AiService configuration and connection tests', () => {
-  it('requires an API key before enabling AI', async () => {
+describe('AiService enablement rules', () => {
+  it('rejects enabling AI with no API key', async () => {
     const { service } = makeService();
     await expect(
       service.updateConfig({
@@ -338,14 +470,108 @@ describe('AiService configuration and connection tests', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('saves model and enabled state, and resets connection on model change', async () => {
+  it('rejects enabling AI without a successful connection test', async () => {
+    const { service, getRow } = makeService({
+      initial: {
+        apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
+        model: 'gemini-3.8-flash',
+        enabled: false,
+        connectionStatus: 'untested',
+        lastConnectedAt: null,
+      },
+    });
+
+    const error = await service
+      .updateConfig({ input: { enabled: true }, admin: ADMIN })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect((error as Error).message).toContain('Test the connection');
+    expect(getRow()!.enabled).toBe(false);
+  });
+
+  it('rejects enabling AI when the last connection test failed', async () => {
+    const { service, getRow } = makeService({
+      initial: {
+        apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
+        model: 'gemini-3.8-flash',
+        enabled: false,
+        connectionStatus: 'failed',
+        connectionError: 'Gemini rejected the API key.',
+        lastTestedAt: CONNECTED_AT,
+        lastConnectedAt: null,
+      },
+    });
+
+    await expect(
+      service.updateConfig({ input: { enabled: true }, admin: ADMIN }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(getRow()!.enabled).toBe(false);
+  });
+
+  it('enables AI after a successful connection test', async () => {
+    const { service, getRow } = makeService({
+      initial: {
+        apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
+        model: 'gemini-3.8-flash',
+        enabled: false,
+        connectionStatus: 'success',
+        lastTestedAt: CONNECTED_AT,
+        lastConnectedAt: CONNECTED_AT,
+        configVersion: 'version-one',
+      },
+    });
+
+    const saved = await service.updateConfig({
+      input: { enabled: true },
+      admin: ADMIN,
+    });
+    const stored = getRow();
+    expect(stored!.enabled).toBe(true);
+    expect(stored!.connectionStatus).toBe('success');
+    expect(stored!.lastConnectedAt).toEqual(CONNECTED_AT);
+    expect(stored!.configVersion).toBe('version-one');
+    expect(saved.enabled).toBe(true);
+  });
+
+  it('rejects enabling AI with an invalidated test result', async () => {
+    const { service, getRow } = makeService({
+      initial: {
+        apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
+        model: 'gemini-3.8-flash',
+        enabled: true,
+        connectionStatus: 'success',
+        lastConnectedAt: CONNECTED_AT,
+        configVersion: 'version-one',
+      },
+    });
+
+    const changed = await service.updateConfig({
+      input: { model: 'gemini-3.5-flash-lite' },
+      admin: ADMIN,
+    });
+    expect(changed.enabled).toBe(false);
+    expect(getRow()!.connectionStatus).toBe('untested');
+
+    const error = await service
+      .updateConfig({ input: { enabled: true }, admin: ADMIN })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect((error as Error).message).toContain('Test the connection');
+    expect(getRow()!.enabled).toBe(false);
+  });
+});
+
+describe('AiService model changes and unrelated updates', () => {
+  it('changing the model disables AI and invalidates the previous test', async () => {
     const { service, getRow, audit } = makeService({
       initial: {
         apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
         model: 'gemini-3.8-flash',
         enabled: true,
         connectionStatus: 'success',
-        lastConnectedAt: new Date('2026-12-16T09:00:00.000Z'),
+        lastTestedAt: CONNECTED_AT,
+        lastConnectedAt: CONNECTED_AT,
+        configVersion: 'version-one',
       },
     });
 
@@ -356,9 +582,11 @@ describe('AiService configuration and connection tests', () => {
 
     const stored = getRow();
     expect(stored!.model).toBe('gemini-3.5-flash-lite');
-    expect(stored!.enabled).toBe(true);
+    expect(stored!.enabled).toBe(false);
     expect(stored!.connectionStatus).toBe('untested');
+    expect(stored!.lastTestedAt).toBeNull();
     expect(stored!.lastConnectedAt).toBeNull();
+    expect(stored!.configVersion).not.toBe('version-one');
     expect(saved.model).toBe('gemini-3.5-flash-lite');
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'platform.ai.config.updated' }),
@@ -366,6 +594,128 @@ describe('AiService configuration and connection tests', () => {
     expect(JSON.stringify(audit.record.mock.calls)).not.toContain(SECRET);
   });
 
+  it('rejects an explicit enable request together with a model change', async () => {
+    const { service, getRow } = makeService({
+      initial: {
+        apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
+        model: 'gemini-3.8-flash',
+        enabled: false,
+        connectionStatus: 'success',
+        lastConnectedAt: CONNECTED_AT,
+      },
+    });
+
+    await expect(
+      service.updateConfig({
+        input: { model: 'gemini-3.5-flash-lite', enabled: true },
+        admin: ADMIN,
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(getRow()!.model).toBe('gemini-3.8-flash');
+  });
+
+  it('testing the new model permits AI to be enabled', async () => {
+    const fetchMock = jest.fn();
+    mockSuccessfulTest(fetchMock);
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { service, getRow } = makeService({
+      initial: {
+        apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
+        model: 'gemini-3.8-flash',
+        enabled: true,
+        connectionStatus: 'success',
+        lastConnectedAt: CONNECTED_AT,
+        configVersion: 'version-one',
+      },
+    });
+
+    await service.updateConfig({
+      input: { model: 'gemini-3.5-flash-lite' },
+      admin: ADMIN,
+    });
+    const testResult = await service.testConnection({ admin: ADMIN });
+    expect(testResult.success).toBe(true);
+    expect(testResult.model).toBe('gemini-3.5-flash-lite');
+    expect(getRow()!.connectionStatus).toBe('success');
+
+    const enabled = await service.updateConfig({
+      input: { enabled: true },
+      admin: ADMIN,
+    });
+    expect(enabled.enabled).toBe(true);
+    expect(getRow()!.enabled).toBe(true);
+  });
+
+  it('changing an unrelated setting preserves a valid connection test', async () => {
+    const { service, getRow } = makeService({
+      initial: {
+        apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
+        model: 'gemini-3.8-flash',
+        enabled: true,
+        connectionStatus: 'success',
+        lastTestedAt: CONNECTED_AT,
+        lastConnectedAt: CONNECTED_AT,
+        configVersion: 'version-one',
+      },
+    });
+
+    await service.updateConfig({
+      input: { provider: 'gemini', model: 'gemini-3.8-flash' },
+      admin: ADMIN,
+    });
+
+    const stored = getRow();
+    expect(stored!.enabled).toBe(true);
+    expect(stored!.connectionStatus).toBe('success');
+    expect(stored!.lastTestedAt).toEqual(CONNECTED_AT);
+    expect(stored!.lastConnectedAt).toEqual(CONNECTED_AT);
+    expect(stored!.configVersion).toBe('version-one');
+  });
+});
+
+describe('AiService API key retest flow', () => {
+  it('requires a new successful test before enabling AI after a key replacement', async () => {
+    const fetchMock = jest.fn();
+    mockSuccessfulTest(fetchMock);
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { service, getRow } = makeService({
+      initial: {
+        apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
+        model: 'gemini-3.8-flash',
+        enabled: true,
+        connectionStatus: 'success',
+        lastConnectedAt: CONNECTED_AT,
+        configVersion: 'version-one',
+      },
+    });
+
+    await service.setApiKey({
+      input: { apiKey: SECRET_TWO },
+      admin: ADMIN,
+    });
+
+    await expect(
+      service.updateConfig({ input: { enabled: true }, admin: ADMIN }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.generateText({ prompt: 'Hello' }),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const tested = await service.testConnection({ admin: ADMIN });
+    expect(tested.success).toBe(true);
+    const result = await service.updateConfig({
+      input: { enabled: true },
+      admin: ADMIN,
+    });
+    expect(result.enabled).toBe(true);
+    expect(getRow()!.enabled).toBe(true);
+  });
+});
+
+describe('AiService connection test', () => {
   it('requires credentials before running a connection test', async () => {
     const fetchMock = jest.fn();
     globalThis.fetch = fetchMock as unknown as typeof fetch;
@@ -379,21 +729,8 @@ describe('AiService configuration and connection tests', () => {
   });
 
   it('records a successful real Gemini connection test', async () => {
-    const fetchMock = jest
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse(200, {
-          name: 'models/gemini-3.8-flash',
-          supportedGenerationMethods: ['generateContent'],
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse(200, {
-          candidates: [
-            { content: { parts: [{ text: 'OK' }] }, finishReason: 'STOP' },
-          ],
-        }),
-      );
+    const fetchMock = jest.fn();
+    mockSuccessfulTest(fetchMock);
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     const { service, getRow, audit } = makeService({
@@ -412,6 +749,7 @@ describe('AiService configuration and connection tests', () => {
     const stored = getRow();
     expect(stored!.connectionStatus).toBe('success');
     expect(stored!.connectionError).toBeNull();
+    expect(stored!.lastTestedAt).toBeInstanceOf(Date);
     expect(stored!.lastConnectedAt).toBeInstanceOf(Date);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(audit.record).toHaveBeenCalledWith(
@@ -448,26 +786,92 @@ describe('AiService configuration and connection tests', () => {
     const stored = getRow();
     expect(stored!.connectionStatus).toBe('failed');
     expect(stored!.connectionError).toBe(result.message);
-    expect(stored!.lastConnectedAt).toBe(previousSuccess);
+    expect(stored!.lastConnectedAt).toEqual(previousSuccess);
     expect(JSON.stringify(audit.record.mock.calls)).not.toContain(SECRET);
     expect(JSON.stringify(audit.record.mock.calls)).not.toContain(
       'secret-provider-detail',
     );
   });
 
-  it('uses the saved model and key for internal generation', async () => {
-    const fetchMock = jest.fn().mockResolvedValue(
-      jsonResponse(200, {
-        candidates: [
-          { content: { parts: [{ text: 'Answer' }] }, finishReason: 'STOP' },
-        ],
-        usageMetadata: {
-          promptTokenCount: 3,
-          candidatesTokenCount: 2,
-          totalTokenCount: 5,
-        },
-      }),
+  it('does not let an older connection test mark a newer configuration as connected', async () => {
+    let resolveGeneration: (response: Response) => void = () => undefined;
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(modelMetadataResponse())
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveGeneration = resolve;
+          }),
+      );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { service, getRow } = makeService({
+      initial: {
+        apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
+        model: 'gemini-3.8-flash',
+        enabled: false,
+        configVersion: 'version-one',
+      },
+    });
+
+    const testPromise = service.testConnection({ admin: ADMIN });
+    for (let i = 0; i < 20 && fetchMock.mock.calls.length < 2; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await service.setApiKey({
+      input: { apiKey: SECRET_TWO },
+      admin: ADMIN,
+    });
+    resolveGeneration(generationOkResponse());
+
+    await expect(testPromise).rejects.toBeInstanceOf(ConflictException);
+    const stored = getRow();
+    expect(stored!.connectionStatus).toBe('untested');
+    expect(stored!.lastConnectedAt).toBeNull();
+    expect(stored!.enabled).toBe(false);
+    expect(decryptSecret(stored!.apiKeyEncrypted!, AI_KEY)).toBe(SECRET_TWO);
+  });
+
+  it('does not let concurrent configuration updates restore a stale enabled state', async () => {
+    const { service, getRow, interceptNextUpdate } = makeService({
+      initial: {
+        apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
+        model: 'gemini-3.8-flash',
+        enabled: false,
+        connectionStatus: 'success',
+        lastConnectedAt: CONNECTED_AT,
+        configVersion: 'version-one',
+      },
+    });
+
+    interceptNextUpdate((current) =>
+      current
+        ? {
+            ...current,
+            configVersion: 'version-two',
+            enabled: false,
+            connectionStatus: 'untested',
+            lastConnectedAt: null,
+          }
+        : current,
     );
+
+    await expect(
+      service.updateConfig({ input: { enabled: true }, admin: ADMIN }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    const stored = getRow()!;
+    expect(stored.enabled).toBe(false);
+    expect(stored.configVersion).toBe('version-two');
+    expect(stored.connectionStatus).toBe('untested');
+  });
+});
+
+describe('AiService generation guards', () => {
+  it('uses the saved model and current credentials for generation', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(generationOkResponse('Answer'));
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     const { service } = makeService({
@@ -475,6 +879,8 @@ describe('AiService configuration and connection tests', () => {
         apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
         model: 'gemini-3.5-flash-lite',
         enabled: true,
+        connectionStatus: 'success',
+        lastConnectedAt: CONNECTED_AT,
       },
     });
 
@@ -485,18 +891,48 @@ describe('AiService configuration and connection tests', () => {
     expect(init.headers).toMatchObject({ 'x-goog-api-key': SECRET });
   });
 
-  it('refuses internal generation when AI is disabled', async () => {
+  it('refuses generation when AI is disabled', async () => {
     const fetchMock = jest.fn();
     globalThis.fetch = fetchMock as unknown as typeof fetch;
     const { service } = makeService({
       initial: {
         apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
         enabled: false,
+        connectionStatus: 'success',
+        lastConnectedAt: CONNECTED_AT,
       },
     });
 
     await expect(
       service.generateText({ prompt: 'Hello' }),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses generation when credentials are untested', async () => {
+    const fetchMock = jest.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const { service } = makeService({
+      initial: {
+        apiKeyEncrypted: encryptSecret(SECRET, AI_KEY),
+        enabled: true,
+        connectionStatus: 'untested',
+        lastConnectedAt: null,
+      },
+    });
+
+    const error = await service
+      .generateText({ prompt: 'Hello' })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ServiceUnavailableException);
+    expect((error as Error).message).toContain('Test the connection');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await expect(
+      service.generateWithTools({
+        prompt: 'Hello',
+        tools: [{ name: 'tool', description: 'Tool' }],
+      }),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(fetchMock).not.toHaveBeenCalled();
   });

@@ -1,0 +1,1 @@
+ALTER TABLE "ai_provider_configs" ADD COLUMN "config_version" text DEFAULT 'initial' NOT NULL;
