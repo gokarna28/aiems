@@ -1,0 +1,1 @@
+{"$schema": "https://json.schemastore.org/tsconfig", "compilerOptions": {"module": "CommonJS", "moduleResolution": "Node", "target": "ES2022", "strict": true, "esModuleInterop": true, "allowSyntheticDefaultImports": true, "skipLibCheck": true, "rootDir": "../", "outDir": "../dist/test"}, "include": ["../src/**/*", "./**/*.spec.ts", "./**/*.test-utils.ts"]}

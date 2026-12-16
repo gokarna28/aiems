@@ -206,7 +206,7 @@ export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
 
 export type AiProviderId = 'gemini';
 
-export type AiMessageRole = 'system' | 'user' | 'model' | 'function';
+export type AiMessageRole = 'system' | 'user' | 'model' | 'function' | 'tool';
 
 export interface AiMessage {
   role: AiMessageRole;

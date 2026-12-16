@@ -34,7 +34,9 @@ import {
   type AiProviderMetadata,
   type AiToolCall,
 } from './ai-provider.interface';
-import { AiProviderFactory } from './ai-provider.factory';
+import { AiProviderFactory, type AiProviderFactory as AiProviderFactoryType } from './ai-provider.factory';
+
+
 import { DEFAULT_GEMINI_MODEL } from './providers/gemini.provider';
 import { z } from 'zod';
 import type { AiMessage, AiMessageContent } from '@aiem/types';
@@ -273,10 +275,10 @@ function toJsonSchemaNode(node: unknown): Record<string, unknown> | undefined {
           const all: Array<Record<string, unknown>> = [];
           if (Array.isArray(def.branches)) {
             for (const branch of def.branches as Array<unknown>) {
-              const branchDef: unknown =
+              const branchDef =
                 typeof branch === 'function' ? (branch as unknown as { _def?: unknown })._def : branch;
               if (branchDef && typeof branchDef === 'object' && 'typeName' in branchDef) {
-                const branchSchema = toJsonSchemaNode(branchDef as unknown);
+                const branchSchema = toJsonSchemaNode(branchDef as Record<string, unknown>);
                 if (branchSchema) all.push(branchSchema);
               }
             }
@@ -335,10 +337,11 @@ function toJsonSchemaNode(node: unknown): Record<string, unknown> | undefined {
 
         if (typeName === 'object') {
           const def = definition as Record<string, unknown>;
+          const defDef = (def.shape as unknown as { _def?: unknown })._def;
           const shape: unknown =
-            typeof def.shape === 'function'
-              ? (def.shape as unknown as { _def?: unknown })._def.shape()
-              : def.shape;
+            typeof def.shape === 'function' && defDef && typeof defDef === 'object' && 'shape' in defDef
+              ? (defDef as { shape?: () => Record<string, unknown> }).shape?.() ?? {}
+              : def.shape ?? {};
           const entries = Array.isArray(shape) ? shape : [];
           const propertyMap: Record<string, unknown> = {};
           const required: string[] = [];
@@ -389,7 +392,7 @@ export class AiService {
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: Database,
     @Inject(API_ENV) private readonly env: ApiEnv,
-    private readonly providers: AiProviderFactory,
+    private readonly providers: typeof AiProviderFactory,
     private readonly audit: AdminAuditService,
   ) {
     this.registerDemoTools();

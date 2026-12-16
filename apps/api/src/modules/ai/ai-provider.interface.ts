@@ -1,11 +1,5 @@
-import type {
-  AiConnectionStatus,
-  AiMessage,
-  AiMessageContent,
-  AiProviderId,
-} from '@aiem/types';
+export type AiProviderId = 'gemini';
 
-export type { AiMessage, AiMessageContent };
 export type AiProviderErrorCode =
   | 'invalid_api_key'
   | 'permission_denied'
@@ -21,6 +15,7 @@ export type AiProviderErrorCode =
   | 'response_timeout'
   | 'invalid_response'
   | 'safety_blocked'
+  | 'tool_only_response'
   | 'not_configured'
   | 'unknown';
 
@@ -33,36 +28,51 @@ export class AiProviderError extends Error {
   constructor(
     code: AiProviderErrorCode,
     message: string,
-    status?: number,
-    options?: { causeCode?: string; retryAfterMs?: number },
+    statusOrRetryAfter?: number,
+    retryAfterMs?: number,
   ) {
     super(message);
-    this.name = 'AiProviderError';
     this.code = code;
-    this.status = status;
-    this.causeCode = options?.causeCode;
-    this.retryAfterMs = options?.retryAfterMs;
+    if (statusOrRetryAfter !== undefined) {
+      this.status = statusOrRetryAfter;
+      this.retryAfterMs = retryAfterMs;
+    }
+    this.name = 'AiProviderError';
   }
 }
 
-export interface AiProviderCapabilities {
-  textGeneration: boolean;
-  toolCalling: boolean;
-  structuredOutput: boolean;
-  modelListing: boolean;
+export interface AiConnectionTestResult {
+  ok: boolean;
+  provider: string;
+  model: string;
+  errorCode: AiProviderErrorCode | null;
+  httpStatus: number | null;
+  message: string;
+  failedStage: 'model_access' | 'generation' | null;
+  usage: AiUsageMetadata | null;
+  durationMs: number;
+  testedAt: string;
 }
 
-export interface AiProviderMetadata {
-  id: AiProviderId;
-  displayName: string;
-  capabilities: AiProviderCapabilities;
+export type AiConnectionTestStage = 'model_access' | 'generation';
+
+export interface AiGenerationRequest {
+  model: string;
+  prompt: string;
+  systemInstruction?: string;
+  maxOutputTokens?: number;
+  temperature?: number;
+  responseJsonSchema?: Record<string, unknown>;
+  tools?: AiToolDeclaration[];
 }
 
-export interface AiModelInfo {
-  id: string;
-  displayName: string;
-  inputTokenLimit: number | null;
-  outputTokenLimit: number | null;
+export interface AiGenerationResult {
+  text: string;
+  model: string;
+  finishReason: string | null;
+  toolCalls: AiToolCall[];
+  usage: AiUsageMetadata;
+  durationMs: number;
 }
 
 export interface AiUsageMetadata {
@@ -85,68 +95,54 @@ export interface AiToolCall {
   id?: string;
 }
 
-export interface AiGenerationRequest {
-  model: string;
-  prompt: string;
-  systemInstruction?: string;
-  maxOutputTokens?: number;
-  temperature?: number;
-  responseJsonSchema?: Record<string, unknown>;
-  tools?: AiToolDeclaration[];
+export interface AiModelInfo {
+  id: string;
+  displayName: string;
+  inputTokenLimit: number | null;
+  outputTokenLimit: number | null;
 }
 
-export interface AiGenerationResult {
-  text: string;
-  model: string;
-  finishReason: string | null;
-  toolCalls: AiToolCall[];
-  usage: AiUsageMetadata;
-  durationMs: number;
+export interface AiProviderCapabilities {
+  textGeneration: boolean;
+  toolCalling: boolean;
+  modelListing: boolean;
 }
 
-export type AiConnectionTestStage = 'model_access' | 'generation';
-
-export interface AiConnectionTestResult {
-  ok: boolean;
-  provider: AiProviderId;
-  model: string;
-  errorCode: AiProviderErrorCode | null;
-  httpStatus: number | null;
-  message: string;
-  failedStage: AiConnectionTestStage | null;
-  usage: AiUsageMetadata | null;
-  durationMs: number;
-  testedAt: string;
+export interface AiProviderMetadata {
+  id: string;
+  displayName: string;
+  capabilities: AiProviderCapabilities;
 }
 
-/**
- * Provider abstraction used by the central AI orchestrator.
- * Providers must never access the database or tenant data directly.
- */
 export interface AiProvider {
-  readonly id: AiProviderId;
+  readonly id: string;
   readonly displayName: string;
   readonly capabilities: AiProviderCapabilities;
 
   listModels(apiKey: string): Promise<AiModelInfo[]>;
-
   validateModel(apiKey: string, model: string): Promise<AiModelInfo>;
-
   testConnection(apiKey: string, model: string): Promise<AiConnectionTestResult>;
-
-  generateText(
-    apiKey: string,
-    request: AiGenerationRequest,
-  ): Promise<AiGenerationResult>;
-
-  generateWithTools(
-    apiKey: string,
-    request: AiGenerationRequest,
-  ): Promise<AiGenerationResult>;
-
+  generateText(apiKey: string, request: AiGenerationRequest): Promise<AiGenerationResult>;
+  generateWithTools(apiKey: string, request: AiGenerationRequest): Promise<AiGenerationResult>;
   generateWithHistory(
     apiKey: string,
     request: AiGenerationRequest,
     history: AiMessage[],
   ): Promise<AiGenerationResult>;
 }
+
+export interface AiMessage {
+  role: AiMessageRole;
+  content: AiMessageContent[];
+}
+
+export interface AiMessageContent {
+  kind: 'text' | 'toolCall' | 'toolResult';
+  text?: string;
+  toolName?: string;
+  toolCallId?: string;
+  args?: Record<string, unknown>;
+  result?: unknown;
+}
+
+export type AiMessageRole = 'system' | 'user' | 'model' | 'function' | 'tool';

@@ -53,6 +53,7 @@ const SAFE_MESSAGES: Record<AiProviderErrorCode, string> = {
     'Gemini did not send a complete response in time. Try again later.',
   invalid_response: 'Gemini returned an unexpected response.',
   safety_blocked: 'Gemini blocked the response for safety reasons.',
+  tool_only_response: 'Gemini returned a tool-only response with no text and no tool calls.',
   not_configured: 'Gemini credentials are not configured.',
   unknown: 'Gemini request failed.',
 };
@@ -175,35 +176,19 @@ function classifyFetchError(
 
   for (const code of codes) {
     if (DNS_ERROR_CODES.has(code)) {
-      return new AiProviderError('dns_error', SAFE_MESSAGES.dns_error, undefined, {
-        causeCode: code,
-      });
+      return new AiProviderError('dns_error', SAFE_MESSAGES.dns_error);
     }
     if (TLS_ERROR_CODES.has(code) || code.startsWith('ERR_TLS_') || code.startsWith('ERR_SSL_')) {
-      return new AiProviderError('tls_error', SAFE_MESSAGES.tls_error, undefined, {
-        causeCode: code,
-      });
+      return new AiProviderError('tls_error', SAFE_MESSAGES.tls_error);
     }
     if (CONNECTION_TIMEOUT_CODES.has(code)) {
-      return new AiProviderError(
-        'connection_timeout',
-        SAFE_MESSAGES.connection_timeout,
-        undefined,
-        { causeCode: code },
-      );
+      return new AiProviderError('connection_timeout', SAFE_MESSAGES.connection_timeout);
     }
     if (RESPONSE_TIMEOUT_CODES.has(code)) {
-      return new AiProviderError(
-        'response_timeout',
-        SAFE_MESSAGES.response_timeout,
-        undefined,
-        { causeCode: code },
-      );
+      return new AiProviderError('response_timeout', SAFE_MESSAGES.response_timeout);
     }
     if (NETWORK_ERROR_CODES.has(code)) {
-      return new AiProviderError('network_error', SAFE_MESSAGES.network_error, undefined, {
-        causeCode: code,
-      });
+      return new AiProviderError('network_error', SAFE_MESSAGES.network_error);
     }
   }
 
@@ -284,12 +269,7 @@ function mapGeminiError(
     return new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found, status);
   }
   if (status === 408) {
-    return new AiProviderError(
-      'connection_timeout',
-      SAFE_MESSAGES.connection_timeout,
-      status,
-      options,
-    );
+    return new AiProviderError('connection_timeout', SAFE_MESSAGES.connection_timeout, status);
   }
   if (status === 429) {
     const isQuota =
@@ -303,20 +283,10 @@ function mapGeminiError(
         status,
       );
     }
-    return new AiProviderError(
-      'rate_limited',
-      SAFE_MESSAGES.rate_limited,
-      status,
-      options,
-    );
+    return new AiProviderError('rate_limited', SAFE_MESSAGES.rate_limited, status);
   }
   if (status >= 500) {
-    return new AiProviderError(
-      'provider_unavailable',
-      SAFE_MESSAGES.provider_unavailable,
-      status,
-      options,
-    );
+    return new AiProviderError('provider_unavailable', SAFE_MESSAGES.provider_unavailable, status);
   }
   return new AiProviderError('unknown', SAFE_MESSAGES.unknown, status);
 }
@@ -333,10 +303,12 @@ function buildGeminiContents(
     }
   }
 
-  contents.push({
-    role: 'user',
-    parts: [{ text: request.prompt }],
-  });
+  if (request.prompt != null && request.prompt !== '') {
+    contents.push({
+      role: 'user',
+      parts: [{ text: request.prompt }],
+    });
+  }
 
   return contents;
 }
@@ -362,14 +334,17 @@ function buildGeminiMessage(message: AiMessage): Record<string, unknown> {
     return { role: 'model', parts };
   }
 
-  if (message.role === 'function') {
+  if (message.role === 'function' || message.role === 'tool') {
     const parts: Array<Record<string, unknown>> = [];
     for (const content of Array.isArray(message.content) ? message.content : [message.content]) {
       if (content.kind === 'toolResult') {
         const result: string | Record<string, unknown> = content.result;
+        const functionResponseId: string =
+          typeof content.toolCallId === 'string' ? content.toolCallId : content.toolName;
         const resultPart: Record<string, unknown> = {
           functionResponse: {
             name: content.toolName,
+            id: functionResponseId,
             response: typeof result === 'string' ? { result } : result,
           },
         };
@@ -379,8 +354,9 @@ function buildGeminiMessage(message: AiMessage): Record<string, unknown> {
     if (parts.length === 0) {
       parts.push({ text: '' });
     }
-    return { role: 'function', parts };
+    return { role: 'user', parts };
   }
+
 
   const parts: Array<Record<string, unknown>> = [];
   for (const content of Array.isArray(message.content) ? message.content : [message.content]) {
@@ -395,15 +371,6 @@ function buildGeminiMessage(message: AiMessage): Record<string, unknown> {
         },
       };
       parts.push(toolCallPart);
-    } else if (content.kind === 'toolResult') {
-      const result: string | Record<string, unknown> = content.result;
-      const resultPart: Record<string, unknown> = {
-        functionResponse: {
-          name: content.toolName,
-          response: typeof result === 'string' ? { result } : result,
-        },
-      };
-      parts.push(resultPart);
     }
   }
 
@@ -416,7 +383,6 @@ export class GeminiProvider implements AiProvider {
   readonly capabilities: AiProviderCapabilities = {
     textGeneration: true,
     toolCalling: true,
-    structuredOutput: true,
     modelListing: true,
   };
 
@@ -501,13 +467,20 @@ export class GeminiProvider implements AiProvider {
       const retryAfterMs = parseRetryAfter(retryAfterHeader, this.now());
       throw mapGeminiError(response.status, parsed, retryAfterMs);
     }
+
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      const retryAfterHeader =
+        typeof response.headers?.get === 'function'
+          ? response.headers.get('retry-after')
+          : null;
+      const retryAfterMs = parseRetryAfter(retryAfterHeader, this.now());
       throw new AiProviderError(
         'invalid_response',
         SAFE_MESSAGES.invalid_response,
         response.status,
       );
     }
+
     return { data: parsed as Record<string, unknown>, status: response.status } as const;
   }
 
@@ -594,11 +567,20 @@ export class GeminiProvider implements AiProvider {
     if (!modelId) {
       throw new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found);
     }
-    const data = await this.requestJson(
-      `/models/${encodeURIComponent(modelId)}`,
-      apiKey,
-      { method: 'GET' },
-    );
+    let data: Record<string, unknown>;
+    try {
+      data = await this.requestJson(
+        `/models/${encodeURIComponent(modelId)}`,
+        apiKey,
+        { method: 'GET' },
+      );
+    } catch (error) {
+      const providerError = error instanceof AiProviderError ? error : null;
+      if (providerError?.code === 'model_not_found' && providerError?.status === 404) {
+        throw providerError;
+      }
+      throw new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found);
+    }
     const methods = Array.isArray(data.supportedGenerationMethods)
       ? data.supportedGenerationMethods
       : [];
@@ -828,18 +810,7 @@ export class GeminiProvider implements AiProvider {
         error instanceof AiProviderError
           ? error
           : new AiProviderError('unknown', SAFE_MESSAGES.unknown);
-      return {
-        ok: false,
-        provider: this.id,
-        model: normalizeGeminiModelId(model),
-        errorCode: providerError.code,
-        httpStatus: providerError.status ?? null,
-        message: providerError.message,
-        failedStage: stage,
-        usage: null,
-        durationMs: Math.max(0, Math.round(this.now() - startedAt)),
-        testedAt: new Date(startedAt).toISOString(),
-      };
+      throw providerError;
     }
   }
 }
