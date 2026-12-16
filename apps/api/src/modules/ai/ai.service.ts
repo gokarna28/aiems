@@ -151,48 +151,233 @@ function validateToolArgs(tool: AiToolDefinition, args: Record<string, unknown>)
 }
 
 export function extractZodJsonSchema<T>(schema: z.ZodSchema<T>): Record<string, unknown> | undefined {
-  return toJsonSchemaNode(schema);
+  const result = toJsonSchemaNode(schema);
+  if (!result || !result.type) {
+    return undefined;
+  }
+  return result;
 }
 
 function toJsonSchemaNode(node: unknown): Record<string, unknown> | undefined {
   if (!node || typeof node !== 'object') return undefined;
-  const def: unknown = (node as unknown as { _def?: unknown })._def;
-  const typedDef = def && typeof def === 'object' ? (def as Record<string, unknown>) : undefined;
-  if (!typedDef) return undefined;
-  if ('schema' in typedDef) {
-    return toJsonSchemaNode(typedDef.schema);
-  }
-  const type = typedDef.type as string | undefined;
-  if (type === 'string') return { type: 'string' };
-  if (type === 'number') return { type: 'number' };
-  if (type === 'integer') return { type: 'integer' };
-  if (type === 'boolean') return { type: 'boolean' };
-  if (type === 'array') {
-    const items = typedDef.items;
-    if (Array.isArray(items) && items.length > 0) {
-      return { type: 'array', items: toJsonSchemaNode(items[0]) };
-    }
-  }
-  if (type === 'object') {
-    const properties = typedDef.properties;
-    if (Array.isArray(properties)) {
-      const propertyMap: Record<string, unknown> = {};
-      const required: string[] = [];
-      for (const property of properties) {
-        const typedProperty = property && typeof property === 'object' ? (property as Record<string, unknown>) : undefined;
-        if (!typedProperty) continue;
-        const key = typedProperty.key as string | undefined;
-        if (!key) continue;
-        if (typedProperty.schema) {
-          propertyMap[key] = toJsonSchemaNode(typedProperty.schema);
+  const zodSchema = node as z.ZodSchema;
+
+  const definition = zodSchema?._def;
+  if (definition && typeof definition === 'object') {
+    if ('type' in definition) {
+      const type = definition.type as string;
+
+      if (type === 'string' || type === 'nan') {
+        const out: Record<string, unknown> = { type: 'string' };
+
+        if (typeof definition === 'object' && 'checks' in definition && Array.isArray((definition as { checks?: unknown }).checks)) {
+          for (const check of (definition as { checks: Array<unknown> }).checks) {
+            if (typeof check === 'object' && check !== null && 'kind' in check && 'value' in check) {
+              const kind = (check as { kind?: unknown }).kind as string | undefined;
+              const value = (check as { value?: unknown }).value;
+              if (kind === 'min' && typeof value === 'number') out.minLength = value;
+              if (kind === 'max' && typeof value === 'number') out.maxLength = value;
+              if (kind === 'email') out.format = 'email';
+              if (kind === 'url') out.format = 'uri';
+              if (kind === 'uuid') out.format = 'uuid';
+              if (kind === 'cuid') out.format = 'cuid';
+              if (kind === 'datetime') out.format = 'date-time';
+              if (kind === 'date') out.format = 'date';
+              if (kind === 'time') out.format = 'time';
+            }
+          }
         }
-        if (typedProperty.required) {
-          required.push(key);
+
+        if ('regex' in definition) {
+          const regex = definition.regex;
+          if (regex instanceof RegExp && regex.source) {
+            out.pattern = regex.source;
+            if (regex.flags && regex.flags.includes('i')) {
+              out.flags = 'i';
+            }
+          }
+        }
+        return out;
+      }
+
+      if (type === 'number' || type === 'float' || type === 'double') {
+        const out: Record<string, unknown> = { type: 'number' };
+        if ('min' in definition && typeof definition.min === 'number') {
+          out.minimum = definition.min;
+        }
+        if ('max' in definition && typeof definition.max === 'number') {
+          out.maximum = definition.max;
+        }
+        return out;
+      }
+
+      if (type === 'boolean') {
+        return { type: 'boolean' };
+      }
+
+      if (type === 'date') {
+        return { type: 'string', format: 'date-time' };
+      }
+
+      if (type === 'enum') {
+        const def = definition as Record<string, unknown>;
+        const values = Array.isArray(def.values)
+          ? def.values.filter((value: unknown): value is string => typeof value === 'string')
+          : [];
+        if (values.length > 0) {
+          return { type: 'string', enum: values };
         }
       }
-      return { type: 'object', properties: Object.keys(propertyMap).length > 0 ? propertyMap : undefined, required: required.length > 0 ? required : undefined };
+
+      if (type === 'array') {
+        const def = definition as Record<string, unknown>;
+        const elementDefinition: unknown =
+          typeof def.element === 'function'
+            ? (def.element as unknown as { _def?: unknown })._def
+            : def.element;
+        const elementDef = elementDefinition && typeof elementDefinition === 'object' ? elementDefinition : undefined;
+        if (elementDef && 'type' in elementDef) {
+          const itemSchema = toJsonSchemaNode(elementDef);
+          if (itemSchema) {
+            return { type: 'array', items: itemSchema };
+          }
+          if ('typeName' in elementDef && typeof elementDef.typeName === 'string') {
+            const typedElement = elementDef as Record<string, unknown>;
+            if (typedElement.typeName === 'ZodString' && Array.isArray(typedElement.checks)) {
+              const out: Record<string, unknown> = { type: 'string' };
+              for (const check of typedElement.checks) {
+                if (typeof check === 'object' && check !== null && 'kind' in check && 'value' in check) {
+                  const kind = (check as { kind?: unknown }).kind as string | undefined;
+                  const value = (check as { value?: unknown }).value;
+                  if (kind === 'min' && typeof value === 'number') out.minLength = value;
+                  if (kind === 'max' && typeof value === 'number') out.maxLength = value;
+                }
+              }
+              if (Object.keys(out).length > 1 || out.type) {
+                return { type: 'array', items: out };
+              }
+            }
+          }
+        }
+      }
+
+      if ('schema' in definition) {
+        return toJsonSchemaNode((definition as unknown as { schema?: unknown }).schema);
+      }
+
+      if (typeof definition === 'object' && 'typeName' in definition) {
+        const typeName = (definition as unknown as { typeName?: string }).typeName;
+
+        if (typeName === 'intersection') {
+          const def = definition as Record<string, unknown>;
+          const all: Array<Record<string, unknown>> = [];
+          if (Array.isArray(def.branches)) {
+            for (const branch of def.branches as Array<unknown>) {
+              const branchDef: unknown =
+                typeof branch === 'function' ? (branch as unknown as { _def?: unknown })._def : branch;
+              if (branchDef && typeof branchDef === 'object' && 'typeName' in branchDef) {
+                const branchSchema = toJsonSchemaNode(branchDef as unknown);
+                if (branchSchema) all.push(branchSchema);
+              }
+            }
+          }
+          if (all.length === 1) return all[0];
+          if (all.length > 1) {
+            const merged: Record<string, unknown> = { type: 'object', properties: {} };
+            const required: string[] = [];
+            for (const schema of all) {
+              if (schema.type === 'object' && typeof schema.properties === 'object' && !Array.isArray(schema.properties)) {
+                for (const key of Object.keys(schema.properties as Record<string, unknown>)) {
+                  (merged.properties as Record<string, unknown>)[key] = (schema.properties as Record<string, unknown>)[key];
+                }
+              }
+              if (Array.isArray(schema.required)) {
+                for (const key of schema.required as string[]) {
+                  if (!required.includes(key)) required.push(key);
+                }
+              }
+            }
+            merged.required = required.length > 0 ? required : undefined;
+            merged.properties = Object.keys(merged.properties as Record<string, unknown>).length > 0
+              ? merged.properties
+              : undefined;
+            return merged;
+          }
+        }
+
+        if (typeName === 'optional') {
+          const def = definition as Record<string, unknown>;
+          const inner: unknown =
+            typeof def.innerType === 'function'
+              ? (def.innerType as unknown as { _def?: unknown })._def
+              : def.innerType;
+          const innerDef = inner && typeof inner === 'object' ? inner : undefined;
+          if (innerDef) {
+            return toJsonSchemaNode(innerDef);
+          }
+        }
+
+        if (typeName === 'nullable') {
+          const def = definition as Record<string, unknown>;
+          const inner: unknown =
+            typeof def.innerType === 'function'
+              ? (def.innerType as unknown as { _def?: unknown })._def
+              : def.innerType;
+          const innerDef = inner && typeof inner === 'object' ? inner : undefined;
+          if (innerDef) {
+            const schema = toJsonSchemaNode(innerDef);
+            if (schema) {
+              schema.nullable = true;
+              return schema;
+            }
+          }
+        }
+
+        if (typeName === 'object') {
+          const def = definition as Record<string, unknown>;
+          const shape: unknown =
+            typeof def.shape === 'function'
+              ? (def.shape as unknown as { _def?: unknown })._def.shape()
+              : def.shape;
+          const entries = Array.isArray(shape) ? shape : [];
+          const propertyMap: Record<string, unknown> = {};
+          const required: string[] = [];
+          for (const entry of entries) {
+            const typedEntry = entry && typeof entry === 'object' ? entry : undefined;
+            if (!typedEntry) continue;
+            const key =
+              typeof typedEntry.key === 'string' ? typedEntry.key
+                : typedEntry.key && typeof typedEntry.key === 'symbol' ? String(typedEntry.key)
+                : undefined;
+            if (!key) continue;
+            const entrySchema: unknown =
+              typeof typedEntry.schema === 'function' ? (typedEntry.schema as unknown as { _def?: unknown })._def : typedEntry.schema;
+            const schema = toJsonSchemaNode(entrySchema);
+            if (schema) propertyMap[key] = schema;
+            if (typedEntry.required) required.push(key);
+          }
+          const out: Record<string, unknown> = { type: 'object' };
+          if (Object.keys(propertyMap).length > 0) {
+            out.properties = propertyMap;
+          }
+          if (required.length > 0) {
+            out.required = required;
+          }
+          return out;
+        }
+
+        if (typeName === 'record') {
+          const def = definition as Record<string, unknown>;
+          const valueSchema: unknown = def.valueType;
+          const valueDef: unknown =
+            typeof valueSchema === 'function' ? (valueSchema as unknown as { _def?: unknown })._def : valueSchema;
+          const schema = toJsonSchemaNode(valueDef);
+          if (schema) return { type: 'object', additionalProperties: schema };
+        }
+      }
     }
   }
+
   return undefined;
 }
 
@@ -775,15 +960,32 @@ export class AiService {
 
   async generateWithTools(
     request: Omit<AiGenerationRequest, 'model'>,
+    options?: {
+      caller?: AiToolCaller;
+      scope?: AiToolScope;
+      maxRounds?: number;
+    },
   ): Promise<AiGenerationResult> {
-    return this.generateOrchestrated(request, { maxRounds: 5 });
+    return this.generateOrchestrated(request, {
+      ...options,
+      maxRounds: options?.maxRounds ?? 5,
+    });
   }
 
   async generateWithHistory(
     request: Omit<AiGenerationRequest, 'model'>,
     history: AiMessage[],
+    options?: {
+      caller?: AiToolCaller;
+      scope?: AiToolScope;
+      maxRounds?: number;
+    },
   ): Promise<AiGenerationResult> {
-    return this.generateOrchestrated(request, { history, maxRounds: 5 });
+    return this.generateOrchestrated(request, {
+      ...options,
+      history,
+      maxRounds: options?.maxRounds ?? 5,
+    });
   }
 
   async generateStructured<T>(
@@ -832,71 +1034,77 @@ export class AiService {
     provider: AiProvider,
     model: string,
     request: Omit<AiGenerationRequest, 'model'>,
-    options?: { maxRounds?: number },
+    options?: {
+      maxRounds?: number;
+      caller?: AiToolCaller;
+      scope?: AiToolScope;
+    },
   ): Promise<AiGenerationResult> {
     const maxRounds = options?.maxRounds ?? 5;
     const toolDeclarations = request.tools ?? [];
-    const scope: AiToolScope = { mode: 'demo' };
-    const caller: AiToolCaller = {
+    const scope: AiToolScope = options?.scope ?? { mode: 'demo' };
+    const caller: AiToolCaller = options?.caller ?? {
       userId: 'system-ai',
       email: 'ai-system@local',
       name: 'AI system',
-      platformRole: 'super_admin',
-      isPlatformAdmin: true,
+      platformRole: 'none',
+      isPlatformAdmin: false,
     };
     let currentRequest = { ...request, model };
+    let nextHistory: AiMessage[] | undefined;
+
     for (let round = 0; round < maxRounds; round += 1) {
       const generation =
-        toolDeclarations.length > 0
+        toolDeclarations.length > 0 && nextHistory === undefined
           ? await provider.generateWithTools(apiKey, currentRequest)
-          : await provider.generateText(apiKey, currentRequest);
+          : nextHistory !== undefined
+            ? await provider.generateWithHistory(apiKey, currentRequest, nextHistory)
+            : await provider.generateText(apiKey, currentRequest);
+
       if (generation.toolCalls.length === 0) {
         return generation;
       }
+
       const toolResults = await this.executeToolCalls(
         generation.toolCalls,
         toolDeclarations,
         caller,
         scope,
+        toolDeclarations.length > 0 ? currentRequest.tools : undefined,
       );
-      const nextHistory: AiMessage[] = [
-        {
-          role: 'model',
-          content: generation.toolCalls.map((call) => ({
-            kind: 'toolCall' as const,
-            toolName: call.name,
-            args: call.args,
-            toolCallId: call.id ?? `tool-call-${round + 1}-${call.name}`,
-          })),
-        },
-        {
-          role: 'function',
-          content: toolResults.map((result) => {
-            const safe: string | Record<string, unknown> =
-              typeof result.result === 'string'
-                ? result.result
-                : result.result && typeof result.result === 'object' && !Array.isArray(result.result)
-                  ? (result.result as Record<string, unknown>)
-                  : { value: result.result };
-            return {
-              kind: 'toolResult' as const,
-              toolName: result.toolName,
-              toolCallId: result.toolCallId,
-              result: safe,
-            };
-          }),
-        },
-      ];
+
+      const modelMessage: AiMessage = {
+        role: 'model',
+        content: generation.toolCalls.map((call) => ({
+          kind: 'toolCall',
+          toolName: call.name,
+          args: call.args,
+          toolCallId: call.id ?? `tool-call-${round + 1}-${call.name}`,
+        })),
+      };
+
+      const functionMessage: AiMessage = {
+        role: 'function',
+        content: toolResults.map((result) => {
+          const safe: string | Record<string, unknown> =
+            typeof result.result === 'string'
+              ? result.result
+              : result.result && typeof result.result === 'object' && !Array.isArray(result.result)
+                ? (result.result as Record<string, unknown>)
+                : { value: result.result };
+          return {
+            kind: 'toolResult',
+            toolName: result.toolName,
+            toolCallId: result.toolCallId,
+            result: safe,
+          };
+        }),
+      };
+
+      nextHistory = [modelMessage, functionMessage];
       currentRequest = { ...currentRequest, prompt: '' };
-      const nextResult = await provider.generateWithHistory(
-        apiKey,
-        currentRequest,
-        nextHistory,
-      );
-      if (nextResult.toolCalls.length === 0) {
-        return nextResult;
-      }
     }
+
     throw new AiProviderError(
       'invalid_request',
       'The tool call round trip exceeded the maximum number of rounds.',
@@ -905,7 +1113,12 @@ export class AiService {
 
   async generateOrchestrated(
     request: Omit<AiGenerationRequest, 'model'>,
-    options?: { history?: AiMessage[]; maxRounds?: number },
+    options?: {
+      caller?: AiToolCaller;
+      scope?: AiToolScope;
+      history?: AiMessage[];
+      maxRounds?: number;
+    },
   ): Promise<AiGenerationResult> {
     const row = this.assertReadyForGeneration(
       await this.getRow(DEFAULT_PROVIDER),
@@ -914,79 +1127,80 @@ export class AiService {
     const provider = this.providers.get(row.provider);
     const model = row.model;
 
+    const scope: AiToolScope = options?.scope ?? { mode: 'demo' };
+    const caller: AiToolCaller = options?.caller ?? {
+      userId: 'system-ai',
+      email: 'ai-system@local',
+      name: 'AI system',
+      platformRole: 'none',
+      isPlatformAdmin: false,
+    };
+    const toolDeclarations = request.tools ?? [];
+    const maxRounds = options?.maxRounds ?? 5;
+    let currentRequest = { ...request, model };
+    let nextHistory: AiMessage[] | undefined;
+
     if (options?.history && options.history.length > 0) {
-      const toolDeclarations = request.tools ?? [];
-      const scope: AiToolScope = { mode: 'demo' };
-      const caller: AiToolCaller = {
-        userId: 'system-ai',
-        email: 'ai-system@local',
-        name: 'AI system',
-        platformRole: 'super_admin',
-        isPlatformAdmin: true,
-      };
-      let currentRequest = { ...request, model, prompt: '' };
-      let nextHistory = options.history;
-      for (let round = 0; round < (options?.maxRounds ?? 5); round += 1) {
-        const generation =
-          toolDeclarations.length > 0
-            ? await provider.generateWithTools(apiKey, { ...currentRequest, model })
-            : await provider.generateWithHistory(apiKey, { ...currentRequest, model }, nextHistory);
-        if (generation.toolCalls.length === 0) {
-          return generation;
-        }
-        const toolResults = await this.executeToolCalls(
-          generation.toolCalls,
-          toolDeclarations,
-          caller,
-          scope,
-        );
-        nextHistory = [
-          ...nextHistory,
-          {
-            role: 'model',
-            content: generation.toolCalls.map((call) => ({
-              kind: 'toolCall' as const,
-              toolName: call.name,
-              args: call.args,
-              toolCallId: call.id ?? `tool-call-${round + 1}-${call.name}`,
-            })),
-          },
-          {
-            role: 'function',
-            content: toolResults.map((result) => {
-              const safe: string | Record<string, unknown> =
-                typeof result.result === 'string'
-                  ? result.result
-                  : result.result && typeof result.result === 'object' && !Array.isArray(result.result)
-                    ? (result.result as Record<string, unknown>)
-                    : { value: result.result };
-              return {
-                kind: 'toolResult' as const,
-                toolName: result.toolName,
-                toolCallId: result.toolCallId,
-                result: safe,
-              };
-            }),
-          },
-        ];
-        currentRequest = { ...currentRequest, prompt: '' };
-      }
-      throw new AiProviderError(
-        'invalid_request',
-        'The tool call round trip exceeded the maximum number of rounds.',
-      );
+      currentRequest = { ...currentRequest, prompt: '' };
+      nextHistory = [...options.history];
     }
 
-    if (request.tools && request.tools.length > 0) {
-      return this.executeToolRoundTrip(
-        apiKey,
-        provider,
-        model,
-        request,
-        options,
+    for (let round = 0; round < maxRounds; round += 1) {
+      const generation =
+        toolDeclarations.length > 0 && nextHistory === undefined
+          ? await provider.generateWithTools(apiKey, currentRequest)
+          : nextHistory !== undefined
+            ? await provider.generateWithHistory(apiKey, currentRequest, nextHistory)
+            : await provider.generateText(apiKey, currentRequest);
+
+      if (generation.toolCalls.length === 0) {
+        return generation;
+      }
+
+      const toolResults = await this.executeToolCalls(
+        generation.toolCalls,
+        toolDeclarations,
+        caller,
+        scope,
+        toolDeclarations.length > 0 ? currentRequest.tools : undefined,
       );
+
+      const modelMessage: AiMessage = {
+        role: 'model',
+        content: generation.toolCalls.map((call) => ({
+          kind: 'toolCall',
+          toolName: call.name,
+          args: call.args,
+          toolCallId: call.id ?? `tool-call-${round + 1}-${call.name}`,
+        })),
+      };
+
+      const functionMessage: AiMessage = {
+        role: 'function',
+        content: toolResults.map((result) => {
+          const safe: string | Record<string, unknown> =
+            typeof result.result === 'string'
+              ? result.result
+              : result.result && typeof result.result === 'object' && !Array.isArray(result.result)
+                ? (result.result as Record<string, unknown>)
+                : { value: result.result };
+          return {
+            kind: 'toolResult',
+            toolName: result.toolName,
+            toolCallId: result.toolCallId,
+            result: safe,
+          };
+        }),
+      };
+
+      nextHistory = [...(nextHistory ?? []), modelMessage, functionMessage];
+      currentRequest = { ...currentRequest, prompt: '' };
     }
-    return provider.generateText(apiKey, { ...request, model });
+
+    throw new AiProviderError(
+      'invalid_request',
+      'The tool call round trip exceeded the maximum number of rounds.',
+    );
   }
 
   private async executeToolCalls(
@@ -994,9 +1208,10 @@ export class AiService {
     toolDeclarations: AiGenerationRequest['tools'],
     caller: AiToolCaller,
     scope: AiToolScope,
+    activeToolDeclarations?: AiGenerationRequest['tools'],
   ): Promise<Array<{ toolName: string; toolCallId: string; result: unknown }>> {
     const declared = new Map(
-      (toolDeclarations ?? []).map((tool) => [tool.name, tool]),
+      (activeToolDeclarations ?? toolDeclarations ?? []).map((tool) => [tool.name, tool]),
     );
     const results: Array<{
       toolName: string;
@@ -1015,7 +1230,7 @@ export class AiService {
         });
         continue;
       }
-      if (toolDeclarations && !declared.has(call.name)) {
+      if (!declared.has(call.name)) {
         results.push({
           toolName: call.name,
           toolCallId: call.id ?? `tool-call-${call.name}`,
@@ -1043,6 +1258,7 @@ export class AiService {
         toolName: call.name,
         caller,
         scope,
+        ipAddress: undefined,
       });
       results.push({
         toolName: call.name,

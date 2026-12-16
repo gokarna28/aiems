@@ -342,9 +342,47 @@ function buildGeminiContents(
 }
 
 function buildGeminiMessage(message: AiMessage): Record<string, unknown> {
-  const role: string = message.role === 'model' ? 'model' : message.role;
-  const parts: Array<Record<string, unknown>> = [];
+  if (message.role === 'model') {
+    const parts: Array<Record<string, unknown>> = [];
+    for (const content of Array.isArray(message.content) ? message.content : [message.content]) {
+      if (content.kind === 'toolCall') {
+        const toolCallPart: Record<string, unknown> = {
+          functionCall: {
+            name: content.toolName,
+            args: content.args,
+            ...(content.toolCallId ? { id: content.toolCallId } : {}),
+          },
+        };
+        parts.push(toolCallPart);
+      }
+    }
+    if (parts.length === 0) {
+      parts.push({ text: '' });
+    }
+    return { role: 'model', parts };
+  }
 
+  if (message.role === 'function') {
+    const parts: Array<Record<string, unknown>> = [];
+    for (const content of Array.isArray(message.content) ? message.content : [message.content]) {
+      if (content.kind === 'toolResult') {
+        const result: string | Record<string, unknown> = content.result;
+        const resultPart: Record<string, unknown> = {
+          functionResponse: {
+            name: content.toolName,
+            response: typeof result === 'string' ? { result } : result,
+          },
+        };
+        parts.push(resultPart);
+      }
+    }
+    if (parts.length === 0) {
+      parts.push({ text: '' });
+    }
+    return { role: 'function', parts };
+  }
+
+  const parts: Array<Record<string, unknown>> = [];
   for (const content of Array.isArray(message.content) ? message.content : [message.content]) {
     if (content.kind === 'text') {
       parts.push({ text: content.text });
@@ -369,7 +407,7 @@ function buildGeminiMessage(message: AiMessage): Record<string, unknown> {
     }
   }
 
-  return { role, parts };
+  return { role: message.role, parts };
 }
 
 export class GeminiProvider implements AiProvider {
