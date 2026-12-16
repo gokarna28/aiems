@@ -5,14 +5,25 @@ import { eq, user as userTable, type Database } from '@aiem/database';
 import * as schema from '@aiem/database';
 import { createDefaultWorkspace } from './workspace.js';
 
+export interface CreateAuthAdvancedOptions {
+  crossSubDomainCookies?: {
+    enabled: boolean;
+    domain?: string;
+    additionalCookies?: string[];
+  };
+  [key: string]: unknown;
+}
+
 export interface CreateAuthOptions {
   db: Database;
   secret: string;
   baseURL: string;
   trustedOrigins?: string[];
+  advanced?: CreateAuthAdvancedOptions;
 }
 
 export function createAuth(options: CreateAuthOptions) {
+  const advanced = options.advanced ?? {};
   return betterAuth({
     database: drizzleAdapter(options.db, {
       provider: 'pg',
@@ -21,6 +32,11 @@ export function createAuth(options: CreateAuthOptions) {
     secret: options.secret,
     baseURL: options.baseURL,
     trustedOrigins: options.trustedOrigins ?? [options.baseURL],
+    advanced: {
+      crossSubDomainCookies: options.advanced?.crossSubDomainCookies ?? {
+        enabled: false,
+      },
+    },
     emailAndPassword: {
       enabled: true,
     },

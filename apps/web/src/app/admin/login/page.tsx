@@ -39,11 +39,19 @@ export default function AdminLoginPage() {
 
       try {
         await apiFetch<AdminMe>('/api/v1/admin/me');
-      } catch {
+      } catch (err) {
         await authClient.signOut();
-        throw new Error(
-          'This account does not have platform admin access.',
-        );
+        const message =
+          err instanceof Error ? err.message : 'Access denied';
+        if (
+          message.includes('Authentication required') ||
+          message.includes('401')
+        ) {
+          throw new Error(
+            'Session could not be verified by the API. Please try again.',
+          );
+        }
+        throw new Error('This account does not have platform admin access.');
       }
       router.replace('/admin');
     } catch (err) {

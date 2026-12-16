@@ -18,4 +18,10 @@ export const serverAuth = createAuth({
   secret: authSecret,
   baseURL,
   trustedOrigins: [baseURL, process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000'],
+  advanced: {
+    crossSubDomainCookies: {
+      enabled: true,
+      domain: '.localhost',
+    },
+  },
 });

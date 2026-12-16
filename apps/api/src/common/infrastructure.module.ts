@@ -54,6 +54,12 @@ export const BETTER_AUTH = Symbol('BETTER_AUTH');
           secret: env.BETTER_AUTH_SECRET,
           baseURL: env.BETTER_AUTH_URL,
           trustedOrigins: [env.WEB_URL, env.BETTER_AUTH_URL],
+          advanced: {
+            crossSubDomainCookies: {
+              enabled: true,
+              domain: '.localhost',
+            },
+          },
         });
       },
     },
