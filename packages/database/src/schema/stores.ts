@@ -13,7 +13,7 @@ import type {
   StorePlatform,
   StoreStatus,
 } from '@aiem/types';
-import { organization } from './auth.js';
+import { organization, user } from './auth.js';
 
 export const stores = pgTable(
   'stores',
@@ -25,6 +25,7 @@ export const stores = pgTable(
     name: text('name').notNull(),
     platform: text('platform').$type<StorePlatform>().notNull(),
     domain: text('domain').notNull(),
+    normalizedDomain: text('normalized_domain').notNull(),
     currency: text('currency').notNull().default('USD'),
     timezone: text('timezone').notNull().default('UTC'),
     status: text('status').$type<StoreStatus>().notNull().default('pending'),
@@ -40,6 +41,32 @@ export const stores = pgTable(
   (table) => [
     index('stores_org_idx').on(table.organizationId),
     uniqueIndex('stores_org_domain_uidx').on(table.organizationId, table.domain),
+    uniqueIndex('stores_normalized_domain_uidx').on(table.normalizedDomain),
+  ],
+);
+
+export const storePairingCodes = pgTable(
+  'store_pairing_codes',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
+    storeId: uuid('store_id')
+      .notNull()
+      .references(() => stores.id, { onDelete: 'cascade' }),
+    codeHash: text('code_hash').notNull(),
+    createdByUserId: text('created_by_user_id').references(() => user.id, {
+      onDelete: 'set null',
+    }),
+    expiresAt: timestamp('expires_at').notNull(),
+    consumedAt: timestamp('consumed_at'),
+    invalidatedAt: timestamp('invalidated_at'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('store_pairing_codes_code_hash_uidx').on(table.codeHash),
+    index('store_pairing_codes_store_idx').on(table.storeId, table.expiresAt),
   ],
 );
 

@@ -1,18 +1,30 @@
 import {
   type CanActivate,
   type ExecutionContext,
+  ForbiddenException,
   Inject,
   Injectable,
+  SetMetadata,
   UnauthorizedException,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { hashApiKey } from '@aiem/auth/credentials';
 import { and, eq, isNull, storeCredentials, type Database } from '@aiem/database';
 import { DRIZZLE_DB } from './infrastructure.module';
 import type { AuthenticatedRequest } from './request.utils';
 
+export const STORE_SCOPES_KEY = 'aiem:store_scopes';
+
+export const RequireStoreScopes = (
+  ...scopes: string[]
+): MethodDecorator & ClassDecorator => SetMetadata(STORE_SCOPES_KEY, scopes);
+
 @Injectable()
 export class StoreApiKeyGuard implements CanActivate {
-  constructor(@Inject(DRIZZLE_DB) private readonly db: Database) {}
+  constructor(
+    @Inject(DRIZZLE_DB) private readonly db: Database,
+    private readonly reflector: Reflector,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
@@ -43,6 +55,17 @@ export class StoreApiKeyGuard implements CanActivate {
     const cred = rows[0];
     if (!cred) {
       throw new UnauthorizedException('Invalid or revoked store API key');
+    }
+
+    const requiredScopes =
+      this.reflector.getAllAndOverride<string[]>(STORE_SCOPES_KEY, [
+        context.getHandler(),
+        context.getClass(),
+      ]) ?? [];
+    for (const scope of requiredScopes) {
+      if (!cred.scopes.includes(scope)) {
+        throw new ForbiddenException(`Missing store scope: ${scope}`);
+      }
     }
 
     req.storeAuth = {

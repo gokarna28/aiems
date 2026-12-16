@@ -55,6 +55,28 @@ export function decryptSecret(ciphertext: string, hexKey: string): string {
   return decrypted.toString('utf8');
 }
 
+const PAIRING_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const PAIRING_CODE_LENGTH = 12;
+
+export function generatePairingCode(): string {
+  const bytes = randomBytes(PAIRING_CODE_LENGTH);
+  let raw = '';
+  for (let i = 0; i < PAIRING_CODE_LENGTH; i += 1) {
+    raw += PAIRING_CODE_ALPHABET[bytes[i]! % PAIRING_CODE_ALPHABET.length];
+  }
+  return `AIEM-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+}
+
+export function normalizePairingCode(input: string): string {
+  return input.toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+export function hashPairingCode(input: string): string {
+  return createHash('sha256')
+    .update(normalizePairingCode(input))
+    .digest('hex');
+}
+
 export function generateStoreCredentials(
   encryptionHexKey: string,
 ): GeneratedStoreCredentials {

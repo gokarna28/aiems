@@ -1,40 +1,106 @@
 import { StoresService } from '../src/modules/stores/stores.service';
 
+const ctx = { userId: 'u1', organizationId: 'org1', role: 'owner' as const };
+
+function makeChain(result: unknown) {
+  const chain: Record<string, unknown> = {};
+  const methods = ['from', 'innerJoin', 'where', 'orderBy', 'limit'];
+  for (const method of methods) {
+    chain[method] = () => chain;
+  }
+  chain.limit = () => Promise.resolve(result);
+  chain.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
+    Promise.resolve(result).then(resolve, reject);
+  return chain;
+}
+
+function conflictDb(existingOrganizationId: string) {
+  const future = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  return {
+    select: jest.fn().mockImplementation((fields?: Record<string, unknown>) => {
+      if (fields && 'planCode' in fields) {
+        return makeChain([
+          {
+            subscriptionId: 'sub1',
+            subscriptionStatus: 'active',
+            trialEndsAt: null,
+            currentPeriodStart: new Date(),
+            currentPeriodEnd: future,
+            planCode: 'free',
+            planName: 'Free',
+            monthlyPriceCents: 0,
+            planActive: true,
+            limits: {
+              maxStores: 1,
+              monthlyAiUnits: 100,
+              monthlyApiRequests: 10000,
+              maxUsers: 2,
+              storageMb: 250,
+              features: ['dashboard', 'alerts', 'platform:woocommerce'],
+            },
+          },
+        ]);
+      }
+      if (fields && 'value' in fields) {
+        return makeChain([{ value: 0 }]);
+      }
+      return makeChain([
+        { id: 'existing-store', organizationId: existingOrganizationId },
+      ]);
+    }),
+  };
+}
+
 describe('StoresService (unit)', () => {
-  it('throws ConflictException if domain already exists in organization', async () => {
-    const fakeDb = {
-      select: jest.fn().mockReturnValue({
-        from: jest.fn().mockReturnValue({
-          where: jest.fn().mockReturnValue({
-            limit: jest.fn().mockResolvedValue([{ id: 'existing-store' }]),
-          }),
-        }),
-      }),
-    };
-
-    const service = new StoresService(fakeDb as never, {
-      NODE_ENV: 'test',
-      DATABASE_URL: 'postgresql://aiem:aiem_dev_password@localhost:5432/aiem',
-      REDIS_URL: 'redis://localhost:6379',
-      BETTER_AUTH_SECRET: 'test-secret-key-at-least-16-chars',
-      BETTER_AUTH_URL: 'http://localhost:3000',
-      CREDENTIALS_ENCRYPTION_KEY:
-        '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-      API_PORT: 4000,
-      WEB_URL: 'http://localhost:3000',
-    });
-
+  it('rejects non-WooCommerce stores', async () => {
+    const service = new StoresService({} as never);
     await expect(
-      service.registerStore(
-        { userId: 'u1', organizationId: 'org1', role: 'owner' },
-        {
-          name: 'Shop',
-          platform: 'woocommerce',
-          domain: 'shop.example.com',
-          currency: 'USD',
-          timezone: 'UTC',
-        },
-      ),
-    ).rejects.toThrow('already registered');
+      service.registerStore(ctx, {
+        name: 'Shop',
+        platform: 'shopify',
+        websiteUrl: 'https://shop.example.com',
+        currency: 'USD',
+        timezone: 'UTC',
+      }),
+    ).rejects.toThrow('Only WooCommerce stores');
+  });
+
+  it('rejects invalid website URLs', async () => {
+    const service = new StoresService({} as never);
+    await expect(
+      service.registerStore(ctx, {
+        name: 'Shop',
+        platform: 'woocommerce',
+        websiteUrl: 'not a valid site',
+        currency: 'USD',
+        timezone: 'UTC',
+      }),
+    ).rejects.toThrow('valid WooCommerce website URL');
+  });
+
+  it('rejects a store already registered in the same organization', async () => {
+    const service = new StoresService(conflictDb('org1') as never);
+    await expect(
+      service.registerStore(ctx, {
+        name: 'Shop',
+        platform: 'woocommerce',
+        websiteUrl: 'https://shop.example.com',
+        currency: 'USD',
+        timezone: 'UTC',
+      }),
+    ).rejects.toThrow('already registered in this organization');
+  });
+
+  it('rejects a store already registered to another organization', async () => {
+    const service = new StoresService(conflictDb('other-org') as never);
+    await expect(
+      service.registerStore(ctx, {
+        name: 'Shop',
+        platform: 'woocommerce',
+        websiteUrl: 'https://www.shop.example.com',
+        currency: 'USD',
+        timezone: 'UTC',
+      }),
+    ).rejects.toThrow('already registered to another organization');
   });
 });

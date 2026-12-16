@@ -17,7 +17,6 @@ import { apiFetch } from '@/lib/api-client';
 import {
   formatMoney,
   formatNumber,
-  isStoreConnected,
   type WorkspaceSubscription,
   type WorkspaceSummary,
 } from '@/lib/workspace';
@@ -174,10 +173,7 @@ function DashboardContent({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!connected) {
-      setOverview(null);
-      return;
-    }
+    if (!connected) return;
     let cancelled = false;
     apiFetch<CommerceOverview>('/api/v1/commerce/overview', {
       organizationId: orgId,
@@ -202,6 +198,7 @@ function DashboardContent({
 
   const stores = summary?.stores ?? [];
   const currency = overview?.currency ?? 'USD';
+  const pendingStore = stores.find((store) => store.status === 'pending');
 
   return (
     <div className="space-y-6">
@@ -235,6 +232,52 @@ function DashboardContent({
         </Card>
       ) : (
         <>
+          {!connected && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Getting started</CardTitle>
+                <CardDescription>
+                  Finish these steps to start using AIEM.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <ol className="space-y-2 text-sm text-slate-600">
+                  <li className="flex items-center gap-2">
+                    1. Account and workspace created{' '}
+                    <Badge variant="success">Done</Badge>
+                  </li>
+                  <li className="flex flex-wrap items-center gap-2">
+                    2. Add your WooCommerce store
+                    {stores.length > 0 ? (
+                      <Badge variant="success">Done</Badge>
+                    ) : (
+                      <Link href="/stores/new">
+                        <Button size="sm" variant="outline">
+                          Add store
+                        </Button>
+                      </Link>
+                    )}
+                  </li>
+                  <li className="flex flex-wrap items-center gap-2">
+                    3. Install the plugin and enter the pairing code
+                    {pendingStore ? (
+                      <Link href={`/stores/${pendingStore.id}/connect`}>
+                        <Button size="sm" variant="outline">
+                          Open connection
+                        </Button>
+                      </Link>
+                    ) : (
+                      <span className="text-xs text-slate-400">
+                        Add a store first.
+                      </span>
+                    )}
+                  </li>
+                  <li>4. View sales analytics after the store connects.</li>
+                </ol>
+              </CardContent>
+            </Card>
+          )}
+
           <Card>
             <CardHeader className="flex flex-row items-start justify-between gap-3">
               <div>
@@ -254,8 +297,8 @@ function DashboardContent({
                   <p className="text-sm text-slate-600">
                     No stores yet. Register a store to start.
                   </p>
-                  <Link href="/stores">
-                    <Button>Register store</Button>
+                  <Link href="/stores/new">
+                    <Button>Add store</Button>
                   </Link>
                 </>
               ) : (
@@ -293,19 +336,20 @@ function DashboardContent({
               {stores.length > 0 && !connected && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
                   <div className="font-semibold">
-                    Store registered, not connected yet.
+                    Store added, connection pending.
                   </div>
                   <p className="mt-1">
-                    From your store server, call{' '}
-                    <code className="rounded bg-amber-100 px-1 py-0.5 text-xs">
-                      POST /api/v1/ingest/ping
-                    </code>{' '}
-                    with the header{' '}
-                    <code className="rounded bg-amber-100 px-1 py-0.5 text-xs">
-                      Authorization: Bearer &lt;apiKey&gt;
-                    </code>
-                    . After the first call, the store shows as connected.
+                    Open the store connection page and enter the pairing code in
+                    the AIEMS WooCommerce plugin. The store shows as connected
+                    after the plugin pairs.
                   </p>
+                  {pendingStore && (
+                    <Link href={`/stores/${pendingStore.id}/connect`}>
+                      <Button className="mt-3" size="sm">
+                        Open connection
+                      </Button>
+                    </Link>
+                  )}
                 </div>
               )}
             </CardContent>

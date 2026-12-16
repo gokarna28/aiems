@@ -107,7 +107,6 @@ function BillingContent({ orgId }: { orgId: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     apiFetch<UsageResponse>('/api/v1/billing/usage', {
       organizationId: orgId,
     })

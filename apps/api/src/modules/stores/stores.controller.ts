@@ -28,11 +28,24 @@ export class StoresController {
     return this.storesService.registerStore(ctx, input);
   }
 
+  @Post(':storeId/pairing-code')
+  generatePairingCode(
+    @CurrentTenant() ctx: TenantContext,
+    @Param('storeId') storeId: string,
+  ) {
+    return this.storesService.generatePairingCode(ctx, storeId);
+  }
+
   @Get(':storeId/audit-logs')
   auditLogs(
     @CurrentTenant() ctx: TenantContext,
     @Param('storeId') storeId: string,
   ) {
     return this.storesService.getStoreAuditLogs(ctx, storeId);
+  }
+
+  @Get(':storeId')
+  detail(@CurrentTenant() ctx: TenantContext, @Param('storeId') storeId: string) {
+    return this.storesService.getStore(ctx, storeId);
   }
 }

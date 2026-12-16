@@ -68,7 +68,6 @@ export default function AdminAuditLogsPage() {
     if (search) params.set('search', search);
     if (actorType) params.set('actorType', actorType);
     if (category) params.set('category', category);
-    setLoading(true);
     apiFetch<AuditLogListResult>(`/api/v1/admin/audit-logs?${params.toString()}`)
       .then((result) => {
         if (cancelled) return;

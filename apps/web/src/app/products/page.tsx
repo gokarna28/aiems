@@ -61,7 +61,6 @@ function ProductsContent({
   useEffect(() => {
     if (!connected) return;
     let cancelled = false;
-    setLoading(true);
     const params = new URLSearchParams({ page: String(page) });
     if (query) params.set('search', query);
     apiFetch<ProductsResponse>(

@@ -46,7 +46,7 @@ async function main() {
           monthlyApiRequests: 10_000,
           maxUsers: 2,
           storageMb: 250,
-          features: ['dashboard', 'alerts'],
+          features: ['dashboard', 'alerts', 'platform:woocommerce'],
         },
       },
       {
@@ -60,7 +60,7 @@ async function main() {
           monthlyApiRequests: 100_000,
           maxUsers: 3,
           storageMb: 1024,
-          features: ['dashboard', 'alerts', 'daily_digest'],
+          features: ['dashboard', 'alerts', 'daily_digest', 'platform:woocommerce'],
         },
       },
       {
@@ -74,7 +74,7 @@ async function main() {
           monthlyApiRequests: 500_000,
           maxUsers: 10,
           storageMb: 5120,
-          features: ['dashboard', 'alerts', 'daily_digest', 'approvals', 'ai_growth'],
+          features: ['dashboard', 'alerts', 'daily_digest', 'approvals', 'ai_growth', 'platform:woocommerce'],
         },
       },
       {
@@ -88,7 +88,7 @@ async function main() {
           monthlyApiRequests: 2_500_000,
           maxUsers: 25,
           storageMb: 20_480,
-          features: ['dashboard', 'alerts', 'approvals', 'ai_growth', 'multi_store', 'priority_support'],
+          features: ['dashboard', 'alerts', 'approvals', 'ai_growth', 'multi_store', 'priority_support', 'platform:woocommerce'],
         },
       },
       {
@@ -320,6 +320,7 @@ async function main() {
             name: m.store.name,
             platform: m.store.platform,
             domain: m.store.domain,
+            normalizedDomain: m.store.domain.toLowerCase(),
             currency: m.store.currency,
             timezone: 'UTC',
             status: m.store.status,

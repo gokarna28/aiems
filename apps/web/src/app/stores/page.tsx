@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   Badge,
   Button,
@@ -9,7 +10,6 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-  Input,
 } from '@aiem/ui';
 import { DashboardShell } from '@/components/dashboard-shell';
 import { apiFetch } from '@/lib/api-client';
@@ -18,6 +18,11 @@ import {
   prettyLabel,
   statusVariant,
 } from '@/lib/admin-format';
+
+interface PairingSummary {
+  status: string;
+  expiresAt: string | null;
+}
 
 interface StoreRecord {
   id: string;
@@ -30,16 +35,17 @@ interface StoreRecord {
   lastSyncedAt: string | null;
   lastErrorMessage: string | null;
   credentials: Array<{ keyPrefix: string; scopes: string[] }>;
+  pairing: PairingSummary;
 }
 
-interface RegisterResponse {
-  store: StoreRecord;
-  credentialsOneTime: {
-    apiKey: string;
-    keyPrefix: string;
-    webhookSecret: string;
-    scopes: string[];
-  };
+function pairingText(pairing: PairingSummary): string {
+  if (pairing.status === 'active' && pairing.expiresAt) {
+    return `Pairing code active until ${formatDateTime(pairing.expiresAt)}`;
+  }
+  if (pairing.status === 'expired') return 'Pairing code expired';
+  if (pairing.status === 'used') return 'Pairing code used';
+  if (pairing.status === 'invalidated') return 'Pairing code replaced';
+  return 'No pairing code yet';
 }
 
 function StoresContent({
@@ -50,170 +56,60 @@ function StoresContent({
   onStoresChanged: () => void;
 }) {
   const [stores, setStores] = useState<StoreRecord[]>([]);
-  const [name, setName] = useState('');
-  const [platform, setPlatform] = useState('woocommerce');
-  const [domain, setDomain] = useState('');
-  const [currency, setCurrency] = useState('USD');
-  const [oneTimeCreds, setOneTimeCreds] = useState<
-    RegisterResponse['credentialsOneTime'] | null
-  >(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadStores = useCallback(() => {
-    setLoading(true);
-    apiFetch<StoreRecord[]>('/api/v1/stores', { organizationId: orgId })
-      .then(setStores)
-      .catch(() => setStores([]))
+    return apiFetch<StoreRecord[]>('/api/v1/stores', { organizationId: orgId })
+      .then((data) => {
+        setStores(data);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        setStores([]);
+        setError(err instanceof Error ? err.message : 'Failed to load stores');
+      })
       .finally(() => setLoading(false));
   }, [orgId]);
 
   useEffect(() => {
-    loadStores();
+    void loadStores();
   }, [loadStores]);
-
-  const handleRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    try {
-      const res = await apiFetch<RegisterResponse>('/api/v1/stores', {
-        method: 'POST',
-        organizationId: orgId,
-        body: JSON.stringify({
-          name,
-          platform,
-          domain,
-          currency,
-          timezone: 'UTC',
-        }),
-      });
-      setOneTimeCreds(res.credentialsOneTime);
-      setName('');
-      setDomain('');
-      loadStores();
-      onStoresChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to register store');
-    }
-  };
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Stores</h1>
-        <p className="text-sm text-slate-500">
-          Register stores, connect them with an API key, and check their
-          status.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Stores</h1>
+          <p className="text-sm text-slate-500">
+            Add your WooCommerce store and connect it with a pairing code.
+          </p>
+        </div>
+        <Link href="/stores/new">
+          <Button>Add store</Button>
+        </Link>
       </div>
 
-      {oneTimeCreds && (
-        <Card className="border-amber-300 bg-amber-50">
-          <CardHeader>
-            <CardTitle className="text-amber-900">
-              Save your one-time store credentials
-            </CardTitle>
-            <CardDescription className="text-amber-800">
-              For security, the full API key and webhook secret are shown only
-              once.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-2 font-mono text-xs">
-            <div>
-              <strong>API Key:</strong> {oneTimeCreds.apiKey}
-            </div>
-            <div>
-              <strong>Webhook Secret:</strong> {oneTimeCreds.webhookSecret}
-            </div>
-          </CardContent>
+      {error && (
+        <Card className="border-red-200 bg-red-50">
+          <CardContent className="pt-5 text-sm text-red-700">{error}</CardContent>
         </Card>
       )}
 
       <Card>
-        <CardHeader>
-          <CardTitle>Register a new store</CardTitle>
-          <CardDescription>
-            The store starts as pending until it connects with its API key.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleRegister} className="grid gap-4 md:grid-cols-4">
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Store name"
-              required
-            />
-            <select
-              value={platform}
-              onChange={(e) => setPlatform(e.target.value)}
-              className="h-9 rounded-md border border-slate-200 bg-white px-3 text-sm"
-            >
-              <option value="woocommerce">WooCommerce</option>
-              <option value="shopify">Shopify</option>
-              <option value="laravel">Laravel</option>
-              <option value="nextjs">Next.js</option>
-              <option value="custom">Custom Website</option>
-              <option value="sandbox">Sandbox</option>
-            </select>
-            <Input
-              value={domain}
-              onChange={(e) => setDomain(e.target.value)}
-              placeholder="shop.example.com"
-              required
-            />
-            <div className="flex gap-2">
-              <Input
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value.toUpperCase())}
-                maxLength={3}
-                className="w-20"
-              />
-              <Button type="submit" className="flex-1">
-                Register
-              </Button>
-            </div>
-          </form>
-          {error && <p className="mt-2 text-xs text-red-600">{error}</p>}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>How a store becomes connected</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-2 text-sm text-slate-600">
-          <p>
-            After you register, the store starts as{' '}
-            <Badge variant="warning">pending</Badge>.
-          </p>
-          <p>
-            From your store server, call{' '}
-            <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">
-              POST /api/v1/ingest/ping
-            </code>{' '}
-            with the header{' '}
-            <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">
-              Authorization: Bearer &lt;apiKey&gt;
-            </code>
-            . After the first call, the store becomes{' '}
-            <Badge variant="success">connected</Badge>.
-          </p>
-          <p>
-            Signed webhook events also mark the store as connected. Products,
-            orders, and alerts then appear in the dashboard.
-          </p>
-        </CardContent>
-      </Card>
-
-      <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-3">
-          <CardTitle>Your stores</CardTitle>
+          <div>
+            <CardTitle>Your stores</CardTitle>
+            <CardDescription>
+              WooCommerce is the first supported platform.
+            </CardDescription>
+          </div>
           <Button
             variant="outline"
             size="sm"
             onClick={() => {
-              loadStores();
+              setLoading(true);
+              void loadStores();
               onStoresChanged();
             }}
           >
@@ -224,33 +120,53 @@ function StoresContent({
           {loading && stores.length === 0 ? (
             <p className="text-sm text-slate-500">Loading stores...</p>
           ) : stores.length === 0 ? (
-            <p className="text-sm text-slate-500">No stores yet.</p>
+            <div className="space-y-3 py-2">
+              <p className="text-sm text-slate-500">No stores yet.</p>
+              <Link href="/stores/new">
+                <Button variant="outline">Add your first store</Button>
+              </Link>
+            </div>
           ) : (
             stores.map((s) => (
-              <div key={s.id} className="py-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-medium">{s.name}</div>
-                    <div className="text-xs text-slate-500">
-                      {prettyLabel(s.platform)} · {s.domain} · {s.currency} ·
-                      Key prefix:{' '}
-                      <code>{s.credentials[0]?.keyPrefix ?? 'none'}</code>
+              <div
+                key={s.id}
+                className="flex flex-wrap items-center justify-between gap-3 py-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{s.name}</span>
+                    <Badge variant={statusVariant(s.status)}>
+                      {prettyLabel(s.status)}
+                    </Badge>
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    {prettyLabel(s.platform)} · {s.domain} · {s.currency}
+                    {s.credentials[0]?.keyPrefix && (
+                      <>
+                        {' '}
+                        · Key prefix:{' '}
+                        <code>{s.credentials[0].keyPrefix}</code>
+                      </>
+                    )}
+                  </div>
+                  <div className="mt-1 text-xs text-slate-400">
+                    {s.status === 'pending'
+                      ? pairingText(s.pairing)
+                      : s.lastSyncedAt
+                        ? `last sync ${formatDateTime(s.lastSyncedAt)}`
+                        : 'never synced'}
+                  </div>
+                  {s.lastErrorMessage && (
+                    <div className="mt-1 text-xs text-red-600">
+                      {s.lastErrorMessage}
                     </div>
-                  </div>
-                  <Badge variant={statusVariant(s.status)}>
-                    {prettyLabel(s.status)}
-                  </Badge>
+                  )}
                 </div>
-                <div className="mt-1 text-xs text-slate-400">
-                  {s.lastSyncedAt
-                    ? `last sync ${formatDateTime(s.lastSyncedAt)}`
-                    : 'never synced'}
-                </div>
-                {s.lastErrorMessage && (
-                  <div className="mt-1 text-xs text-red-600">
-                    {s.lastErrorMessage}
-                  </div>
-                )}
+                <Link href={`/stores/${s.id}/connect`}>
+                  <Button variant="outline" size="sm">
+                    {s.status === 'pending' ? 'Connect store' : 'View connection'}
+                  </Button>
+                </Link>
               </div>
             ))
           )}

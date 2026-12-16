@@ -108,12 +108,54 @@ export const createOrganizationSchema = z.object({
     .regex(/^[a-z0-9-]+$/, 'Slug must contain lowercase letters, numbers, and hyphens only'),
 });
 
-export const createStoreSchema = z.object({
-  name: z.string().trim().min(2).max(120),
-  platform: storePlatformSchema,
-  domain: z.string().trim().min(3).max(255),
-  currency: z.string().trim().length(3).toUpperCase().default('USD'),
-  timezone: z.string().trim().min(2).max(64).default('UTC'),
+export function normalizeStoreDomain(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  let host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (host.startsWith('www.')) host = host.slice(4);
+  if (!host) return null;
+  const validHost =
+    host === 'localhost' ||
+    /^(\d{1,3}\.){3}\d{1,3}$/.test(host) ||
+    /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(host);
+  return validHost ? host : null;
+}
+
+export const createStoreSchema = z
+  .object({
+    name: z.string().trim().min(2).max(120),
+    platform: storePlatformSchema.default('woocommerce'),
+    websiteUrl: z.string().trim().min(3).max(2048).optional(),
+    domain: z.string().trim().min(3).max(255).optional(),
+    currency: z.string().trim().length(3).toUpperCase().default('USD'),
+    timezone: z.string().trim().min(2).max(64).default('UTC'),
+  })
+  .refine((value) => Boolean(value.websiteUrl || value.domain), {
+    message: 'Store website URL is required',
+    path: ['websiteUrl'],
+  })
+  .refine(
+    (value) =>
+      normalizeStoreDomain(value.websiteUrl ?? value.domain ?? '') !== null,
+    { message: 'Enter a valid store website URL', path: ['websiteUrl'] },
+  );
+
+export const completePairingSchema = z.object({
+  code: z.string().trim().min(8).max(64),
+  siteUrl: z.string().trim().max(500).optional(),
+  pluginVersion: z.string().trim().max(40).optional(),
+  woocommerceVersion: z.string().trim().max(40).optional(),
 });
 
 export const canonicalProductSchema = z.object({
@@ -345,10 +387,13 @@ export const apiEnvSchema = z.object({
   WEB_URL: z.string().url().default('http://localhost:3000'),
   STRIPE_SECRET_KEY: z.string().default(''),
   STRIPE_WEBHOOK_SECRET: z.string().default(''),
+  FORAGER_ACCOUNT_ID: z.string().default(''),
+  FORAGER_API_KEY: z.string().default(''),
 });
 
 export type CreateOrganizationInput = z.infer<typeof createOrganizationSchema>;
 export type CreateStoreInput = z.infer<typeof createStoreSchema>;
+export type CompletePairingInput = z.infer<typeof completePairingSchema>;
 export type CanonicalProductInput = z.infer<typeof canonicalProductSchema>;
 export type CanonicalOrderInput = z.infer<typeof canonicalOrderSchema>;
 export type WebhookEnvelopeInput = z.infer<typeof webhookEnvelopeSchema>;

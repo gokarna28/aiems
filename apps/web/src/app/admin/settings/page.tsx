@@ -100,18 +100,42 @@ export default function AdminSettingsPage() {
   };
 
   useEffect(() => {
+    let cancelled = false;
     apiFetch<AdminMe>('/api/v1/admin/me')
-      .then((me) => setCanManage(me.permissions.includes('settings:manage')))
-      .catch(() => setCanManage(false));
-    setLoading(true);
-    loadSettings()
-      .then(() => setError(null))
-      .catch((err: unknown) =>
-        setError(
-          err instanceof Error ? err.message : 'Failed to load platform settings',
-        ),
-      )
-      .finally(() => setLoading(false));
+      .then((me) => {
+        if (!cancelled) {
+          setCanManage(me.permissions.includes('settings:manage'));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCanManage(false);
+      });
+    apiFetch<SettingsResult>('/api/v1/admin/settings')
+      .then((result) => {
+        if (cancelled) return;
+        setItems(result.items);
+        const nextDrafts: Drafts = {};
+        for (const item of result.items) {
+          nextDrafts[item.key] = buildDraft(item.value);
+        }
+        setDrafts(nextDrafts);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Failed to load platform settings',
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const categories = Array.from(new Set(items.map((item) => item.category)));

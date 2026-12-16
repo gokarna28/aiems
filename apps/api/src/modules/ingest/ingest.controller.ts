@@ -17,7 +17,7 @@ import { webhookEnvelopeSchema } from '@aiem/validation';
 import type { ApiEnv } from '../../common/config';
 import { API_ENV, DRIZZLE_DB } from '../../common/infrastructure.module';
 import { type AuthenticatedRequest, parseWithZod } from '../../common/request.utils';
-import { StoreApiKeyGuard } from '../../common/store-api-key.guard';
+import { RequireStoreScopes, StoreApiKeyGuard } from '../../common/store-api-key.guard';
 
 @Controller('api/v1/ingest')
 export class IngestController {
@@ -28,6 +28,7 @@ export class IngestController {
 
   @Post('ping')
   @UseGuards(StoreApiKeyGuard)
+  @RequireStoreScopes('ingest:write')
   async ping(@Req() req: AuthenticatedRequest) {
     const storeId = req.storeAuth?.storeId;
     if (storeId) {
@@ -129,12 +130,12 @@ export class IngestController {
       eventType: envelope.eventType,
       schemaVersion: envelope.schemaVersion,
       sourceObjectId: envelope.sourceObjectId,
-      occurredAt: envelope.occurredAt,
+      occurredAt: new Date(envelope.occurredAt),
       receivedAt: now,
       status: 'received',
-      payloadJson: serialized,
+      payloadJson: envelope as unknown as Record<string, unknown>,
       attempts: 0,
-    } as any);
+    });
     return {
       accepted: true,
       storeId,

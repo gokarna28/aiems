@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  completePairingSchema,
   createOrganizationSchema,
   createStoreSchema,
+  normalizeStoreDomain,
   webhookEnvelopeSchema,
 } from '../src/index.js';
 
@@ -26,6 +28,47 @@ describe('@aiem/validation', () => {
     });
     expect(parsed.currency).toBe('USD');
     expect(parsed.timezone).toBe('UTC');
+  });
+
+  it('normalizes store website URLs to domains', () => {
+    expect(normalizeStoreDomain('https://www.Shop.Example.com/path')).toBe(
+      'shop.example.com',
+    );
+    expect(normalizeStoreDomain('shop.example.com')).toBe('shop.example.com');
+    expect(normalizeStoreDomain('http://localhost:8080')).toBe('localhost');
+    expect(normalizeStoreDomain('ftp://shop.example.com')).toBeNull();
+    expect(normalizeStoreDomain('not a url')).toBeNull();
+  });
+
+  it('accepts websiteUrl or domain on createStoreSchema', () => {
+    const byUrl = createStoreSchema.parse({
+      name: 'Main Shop',
+      platform: 'woocommerce',
+      websiteUrl: 'https://shop.example.com',
+    });
+    expect(byUrl.platform).toBe('woocommerce');
+    const byDomain = createStoreSchema.parse({
+      name: 'Main Shop',
+      platform: 'woocommerce',
+      domain: 'shop.example.com',
+    });
+    expect(byDomain.domain).toBe('shop.example.com');
+    expect(() =>
+      createStoreSchema.parse({
+        name: 'Main Shop',
+        platform: 'woocommerce',
+        websiteUrl: 'not a url',
+      }),
+    ).toThrow();
+  });
+
+  it('validates completePairingSchema', () => {
+    const parsed = completePairingSchema.parse({
+      code: 'AIEM-AAAA-BBBB-CCCC',
+      siteUrl: 'https://shop.example.com',
+    });
+    expect(parsed.code).toBe('AIEM-AAAA-BBBB-CCCC');
+    expect(() => completePairingSchema.parse({ code: 'short' })).toThrow();
   });
 
   it('validates webhookEnvelopeSchema', () => {

@@ -46,7 +46,7 @@ export const DOCS: DocArticle[] = [
       {
         heading: 'Connect your first store',
         paragraphs: [
-          'Open Stores and register your store. Choose the platform, enter the store domain, and use the generated API key and webhook secret. See Connect your store for the full steps.',
+          'Open Stores and click Add store. Enter your WooCommerce store name and website URL. A pairing code appears on the connection page. Install the AIEMS WooCommerce plugin in WordPress and enter the code there. See Connect your store for the full steps.',
         ],
       },
       {
@@ -61,37 +61,39 @@ export const DOCS: DocArticle[] = [
     slug: 'connect-your-store',
     title: 'Connect your store',
     description:
-      'Register a store, get a scoped API key, and send your first webhook event.',
+      'Add a WooCommerce store, get a pairing code, and connect the WordPress plugin.',
     category: 'Integrations',
-    updated: '2026-12-01',
+    updated: '2026-12-16',
     sections: [
       {
-        heading: 'Supported platforms',
-        bullets: [
-          'WooCommerce',
-          'Shopify',
-          'Laravel',
-          'Next.js',
-          'Custom stores with the AIEM API',
+        heading: 'Supported platform',
+        paragraphs: [
+          'WooCommerce is the first supported platform. A store can belong to only one workspace.',
         ],
       },
       {
-        heading: 'Register the store',
+        heading: 'Add the store',
         paragraphs: [
-          'Open Stores and select Add store. Enter a name, the store domain, and the platform. AIEM creates a store record with a read-only API key and a webhook secret.',
+          'Open Stores and click Add store. Enter the store name and the full WooCommerce website URL. AIEM checks the URL and your plan, then creates the store in pending status.',
         ],
       },
       {
-        heading: 'Send store data',
+        heading: 'Use the pairing code',
         paragraphs: [
-          'Send products, orders, and stock levels to the ingest endpoint. Each request needs the API key for that store in the header.',
+          'The connection page shows a one-time pairing code. The code expires after 15 minutes. Install and activate the AIEMS WooCommerce plugin in WordPress, open the AIEMS menu, enter the code, and click Connect.',
         ],
-        code: 'POST /api/v1/ingest/events\nX-API-Key: <store-api-key>\nContent-Type: application/json',
       },
       {
         heading: 'Check the connection',
         paragraphs: [
-          'After the first event, the store status changes to connected. If the status is error, open the store to see the last error message.',
+          'After the plugin pairs, the store status changes to connected. The plugin receives a store API key and webhook secret. These values stay on your WordPress site.',
+        ],
+        code: 'POST /api/v1/pairing/complete\nContent-Type: application/json',
+      },
+      {
+        heading: 'If the code expires',
+        paragraphs: [
+          'Open the store connection page and click Generate pairing code. A new code replaces the old code. Then enter the new code in the plugin.',
         ],
       },
     ],

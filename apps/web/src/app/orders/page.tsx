@@ -70,7 +70,6 @@ function OrdersContent({
   useEffect(() => {
     if (!connected) return;
     let cancelled = false;
-    setLoading(true);
     const params = new URLSearchParams({ page: String(page) });
     if (query) params.set('search', query);
     if (status) params.set('status', status);

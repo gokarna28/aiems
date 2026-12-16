@@ -5,9 +5,11 @@ import { AiModule } from './modules/ai/ai.module';
 import { ApprovalsModule } from './modules/approvals/approvals.module';
 import { BillingModule } from './modules/billing/billing.module';
 import { CommerceModule } from './modules/commerce/commerce.module';
+import { ForagerModule } from './modules/forager/forager.module';
 import { HealthModule } from './modules/health/health.module';
 import { IngestModule } from './modules/ingest/ingest.module';
 import { OrganizationsModule } from './modules/organizations/organizations.module';
+import { PairingModule } from './modules/pairing/pairing.module';
 import { PublicModule } from './modules/public/public.module';
 import { StoresModule } from './modules/stores/stores.module';
 import { WorkspaceModule } from './modules/workspace/workspace.module';
@@ -18,9 +20,11 @@ import { WorkspaceModule } from './modules/workspace/workspace.module';
     HealthModule,
     OrganizationsModule,
     StoresModule,
+    PairingModule,
     IngestModule,
     AiModule,
     CommerceModule,
+    ForagerModule,
     ApprovalsModule,
     WorkspaceModule,
     BillingModule,

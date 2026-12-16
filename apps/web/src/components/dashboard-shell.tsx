@@ -109,8 +109,6 @@ export function DashboardShell({
   }, [activeOrgId]);
 
   useEffect(() => {
-    setSummary(null);
-    setSummaryLoaded(false);
     refreshSummary();
   }, [refreshSummary]);
 
@@ -123,6 +121,8 @@ export function DashboardShell({
         body: JSON.stringify({ name: orgName, slug: orgSlug }),
       });
       setOrgs((prev) => [...prev, created]);
+      setSummary(null);
+      setSummaryLoaded(false);
       setActiveOrgId(created.id);
       if (typeof window !== 'undefined') {
         window.localStorage.setItem('aiem_active_org', created.id);
@@ -210,6 +210,8 @@ export function DashboardShell({
             aria-label="Active organization"
             value={activeOrg.id}
             onChange={(e) => {
+              setSummary(null);
+              setSummaryLoaded(false);
               setActiveOrgId(e.target.value);
               window.localStorage.setItem('aiem_active_org', e.target.value);
             }}

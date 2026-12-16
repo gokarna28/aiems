@@ -3,6 +3,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { organization } from 'better-auth/plugins';
 import { eq, user as userTable, type Database } from '@aiem/database';
 import * as schema from '@aiem/database';
+import { createDefaultWorkspace } from './workspace.js';
 
 export interface CreateAuthOptions {
   db: Database;
@@ -46,6 +47,17 @@ export function createAuth(options: CreateAuthOptions) {
       },
     },
     databaseHooks: {
+      user: {
+        create: {
+          after: async (user) => {
+            await createDefaultWorkspace(options.db, {
+              id: user.id,
+              name: user.name,
+              email: user.email,
+            });
+          },
+        },
+      },
       session: {
         create: {
           after: async (session) => {

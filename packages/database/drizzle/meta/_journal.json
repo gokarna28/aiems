@@ -43,6 +43,13 @@
       "when": 1797393035100,
       "tag": "0005_stripe_billing",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797395819104,
+      "tag": "0006_mean_colonel_america",
+      "breakpoints": true
     }
   ]
 }

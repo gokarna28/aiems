@@ -81,7 +81,6 @@ function SubscriptionContent({
   const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    setLoading(true);
     apiFetch<SubscriptionResponse>('/api/v1/billing/subscription', {
       organizationId: orgId,
     })
@@ -98,8 +97,7 @@ function SubscriptionContent({
   }, [orgId]);
 
   useEffect(() => {
-    setNotice(null);
-    load();
+    void load();
   }, [load]);
 
   useEffect(() => {
@@ -108,17 +106,25 @@ function SubscriptionContent({
     const outcome = params.get('checkout');
     if (!outcome) return;
     if (outcome === 'success') {
-      setNotice('Payment received. Your plan will update here in a moment.');
+      const noticeTimer = window.setTimeout(() => {
+        setNotice('Payment received. Your plan will update here in a moment.');
+      }, 0);
       const timer = window.setTimeout(() => {
         load();
         onPlanChanged();
       }, 2500);
       window.history.replaceState({}, '', '/subscription');
-      return () => window.clearTimeout(timer);
+      return () => {
+        window.clearTimeout(noticeTimer);
+        window.clearTimeout(timer);
+      };
     }
     if (outcome === 'cancelled') {
-      setNotice('Payment cancelled. Your plan did not change.');
+      const noticeTimer = window.setTimeout(() => {
+        setNotice('Payment cancelled. Your plan did not change.');
+      }, 0);
       window.history.replaceState({}, '', '/subscription');
+      return () => window.clearTimeout(noticeTimer);
     }
   }, [load, onPlanChanged]);
 
