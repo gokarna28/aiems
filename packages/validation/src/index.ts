@@ -374,6 +374,40 @@ export const updatePlatformSettingsSchema = z.object({
   ),
 });
 
+export const aiProviderIdSchema = z.enum(['gemini']);
+
+export const aiModelIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/,
+    'Model ID can contain letters, numbers, dots, hyphens and underscores only',
+  );
+
+export const updateAiConfigSchema = z
+  .object({
+    provider: aiProviderIdSchema.optional(),
+    model: aiModelIdSchema.optional(),
+    enabled: z.boolean().optional(),
+  })
+  .refine(
+    (value) =>
+      value.provider !== undefined ||
+      value.model !== undefined ||
+      value.enabled !== undefined,
+    { message: 'Provide at least one configuration field' },
+  );
+
+export const setAiApiKeySchema = z.object({
+  apiKey: z
+    .string()
+    .trim()
+    .min(8, 'API key is too short')
+    .max(512, 'API key is too long'),
+});
+
 export const apiEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.string().url(),
@@ -383,6 +417,8 @@ export const apiEnvSchema = z.object({
   CREDENTIALS_ENCRYPTION_KEY: z
     .string()
     .regex(/^[0-9a-fA-F]{64}$/, 'Must be a 64-character hex string (32 bytes)'),
+  AI_CREDENTIALS_ENCRYPTION_KEY: z.string().optional(),
+  GEMINI_DEFAULT_MODEL: z.string().trim().min(1).optional(),
   API_PORT: z.coerce.number().int().positive().default(4000),
   WEB_URL: z.string().url().default('http://localhost:3000'),
   STRIPE_SECRET_KEY: z.string().default(''),
@@ -432,3 +468,5 @@ export type AdminAuditLogListQuery = z.infer<
 >;
 export type UpdateAdminMemberInput = z.infer<typeof updateAdminMemberSchema>;
 export type UpdatePlatformSettingsInput = z.infer<typeof updatePlatformSettingsSchema>;
+export type UpdateAiConfigInput = z.infer<typeof updateAiConfigSchema>;
+export type SetAiApiKeyInput = z.infer<typeof setAiApiKeySchema>;

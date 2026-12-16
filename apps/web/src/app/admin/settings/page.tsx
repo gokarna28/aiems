@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { Settings, Save } from 'lucide-react';
 import {
   Badge,
@@ -259,6 +260,20 @@ export default function AdminSettingsPage() {
 
   return (
     <div className="space-y-5">
+      <div className="flex flex-wrap gap-1 border-b border-slate-200">
+        <Link
+          href="/admin/settings"
+          className="border-b-2 border-slate-900 px-3 py-2 text-sm font-medium text-slate-900"
+        >
+          General settings
+        </Link>
+        <Link
+          href="/admin/settings/ai"
+          className="border-b-2 border-transparent px-3 py-2 text-sm font-medium text-slate-500 transition-colors hover:text-slate-900"
+        >
+          AI configuration
+        </Link>
+      </div>
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Platform settings</h1>
         <p className="text-sm text-slate-500">

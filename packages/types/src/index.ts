@@ -201,3 +201,7 @@ export const QUEUE_NAMES = {
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
+
+export type AiProviderId = 'gemini';
+
+export type AiConnectionStatus = 'untested' | 'success' | 'failed';
