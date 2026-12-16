@@ -65,6 +65,7 @@ export const subscriptionPlanCodeSchema = z.enum([
 export const subscriptionStatusSchema = z.enum([
   'trial',
   'active',
+  'past_due',
   'expired',
   'cancelled',
 ]);
@@ -342,6 +343,8 @@ export const apiEnvSchema = z.object({
     .regex(/^[0-9a-fA-F]{64}$/, 'Must be a 64-character hex string (32 bytes)'),
   API_PORT: z.coerce.number().int().positive().default(4000),
   WEB_URL: z.string().url().default('http://localhost:3000'),
+  STRIPE_SECRET_KEY: z.string().default(''),
+  STRIPE_WEBHOOK_SECRET: z.string().default(''),
 });
 
 export type CreateOrganizationInput = z.infer<typeof createOrganizationSchema>;

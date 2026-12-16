@@ -24,6 +24,7 @@ const STATUS_VARIANT: Record<string, BadgeTone> = {
   suspended: 'destructive',
   rejected: 'destructive',
   error: 'destructive',
+  past_due: 'destructive',
   expired: 'destructive',
   cancelled: 'destructive',
   disconnected: 'destructive',

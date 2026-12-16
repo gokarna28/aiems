@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import {
+  and,
+  asc,
   auditLogs,
   eq,
   member,
   organization,
+  subscriptionPlans,
+  subscriptions,
   type Database,
 } from '@aiem/database';
 import type { CreateOrganizationInput } from '@aiem/validation';
@@ -42,6 +46,29 @@ export class OrganizationsService {
     const orgId = randomUUID();
     const memberId = randomUUID();
 
+    const freePlanRows = await this.db
+      .select({ id: subscriptionPlans.id })
+      .from(subscriptionPlans)
+      .where(
+        and(
+          eq(subscriptionPlans.code, 'free'),
+          eq(subscriptionPlans.isActive, true),
+        ),
+      )
+      .limit(1);
+    let planId = freePlanRows[0]?.id;
+    if (!planId) {
+      const fallback = await this.db
+        .select({ id: subscriptionPlans.id })
+        .from(subscriptionPlans)
+        .where(eq(subscriptionPlans.isActive, true))
+        .orderBy(asc(subscriptionPlans.monthlyPriceCents))
+        .limit(1);
+      planId = fallback[0]?.id;
+    }
+    const now = new Date();
+    const periodEnd = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+
     await this.db.transaction(async (tx) => {
       await tx.insert(organization).values({
         id: orgId,
@@ -55,6 +82,16 @@ export class OrganizationsService {
         userId,
         role: 'owner',
       });
+
+      if (planId) {
+        await tx.insert(subscriptions).values({
+          organizationId: orgId,
+          planId,
+          status: 'active',
+          currentPeriodStart: now,
+          currentPeriodEnd: periodEnd,
+        });
+      }
 
       await tx.insert(auditLogs).values({
         organizationId: orgId,

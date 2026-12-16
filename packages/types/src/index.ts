@@ -145,6 +145,7 @@ export type SubscriptionPlanCode =
 export type SubscriptionStatus =
   | 'trial'
   | 'active'
+  | 'past_due'
   | 'expired'
   | 'cancelled';
 

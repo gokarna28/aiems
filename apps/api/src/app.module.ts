@@ -3,6 +3,8 @@ import { InfrastructureModule } from './common/infrastructure.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { AiModule } from './modules/ai/ai.module';
 import { ApprovalsModule } from './modules/approvals/approvals.module';
+import { BillingModule } from './modules/billing/billing.module';
+import { CommerceModule } from './modules/commerce/commerce.module';
 import { HealthModule } from './modules/health/health.module';
 import { IngestModule } from './modules/ingest/ingest.module';
 import { OrganizationsModule } from './modules/organizations/organizations.module';
@@ -18,8 +20,10 @@ import { WorkspaceModule } from './modules/workspace/workspace.module';
     StoresModule,
     IngestModule,
     AiModule,
+    CommerceModule,
     ApprovalsModule,
     WorkspaceModule,
+    BillingModule,
     PublicModule,
     AdminModule,
   ],

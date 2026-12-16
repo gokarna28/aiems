@@ -2,13 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { createDatabase } from './client.js';
 import {
+  actionProposals,
+  alerts,
   announcements,
   auditLogs,
   integrationRequestNotes,
   integrationRequests,
+  inventoryLevels,
   member,
+  orderItems,
+  orders,
   organization,
   platformSettings,
+  productVariants,
+  products,
   stores,
   subscriptionPlans,
   subscriptions,
@@ -356,6 +363,181 @@ async function main() {
           storageBytes: 18_500_000,
           isDemo: true,
         });
+
+        // Demo commerce data for the merchant dashboard (products, orders, alerts, proposals)
+        const existingProducts = await db
+          .select({ id: products.id })
+          .from(products)
+          .where(eq(products.storeId, activeStoreId))
+          .limit(1);
+
+        if (existingProducts.length === 0) {
+          const demoCatalog = [
+            { title: 'Trail Jacket', sku: 'TJ-001', priceCents: 12900, stock: 4 },
+            { title: 'Wool Socks', sku: 'WS-010', priceCents: 1800, stock: 86 },
+            { title: 'Trail Backpack 30L', sku: 'TB-030', priceCents: 9900, stock: 12 },
+            { title: 'Insulated Bottle', sku: 'IB-005', priceCents: 3200, stock: 3 },
+          ];
+          const createdCatalog: Array<{
+            productId: string;
+            variantId: string;
+            sku: string;
+            title: string;
+            priceCents: number;
+          }> = [];
+
+          for (const [index, item] of demoCatalog.entries()) {
+            const externalId = `${m.slug}-product-${index + 1}`;
+            const [product] = await db
+              .insert(products)
+              .values({
+                organizationId: m.id,
+                storeId: activeStoreId,
+                externalId,
+                sku: item.sku,
+                title: item.title,
+                status: 'active',
+                priceCents: item.priceCents,
+                currency: m.store.currency,
+              })
+              .returning();
+            const [variant] = await db
+              .insert(productVariants)
+              .values({
+                organizationId: m.id,
+                storeId: activeStoreId,
+                productId: product!.id,
+                externalId: `${externalId}-v1`,
+                sku: item.sku,
+                title: item.title,
+                priceCents: item.priceCents,
+              })
+              .returning();
+            await db.insert(inventoryLevels).values({
+              organizationId: m.id,
+              storeId: activeStoreId,
+              variantId: variant!.id,
+              locationName: 'default',
+              availableQty: item.stock,
+            });
+            createdCatalog.push({
+              productId: product!.id,
+              variantId: variant!.id,
+              sku: item.sku,
+              title: item.title,
+              priceCents: item.priceCents,
+            });
+          }
+
+          const orderStatuses = [
+            'completed',
+            'completed',
+            'processing',
+            'pending',
+            'completed',
+            'cancelled',
+            'processing',
+            'completed',
+            'completed',
+          ] as const;
+
+          for (let i = 0; i < orderStatuses.length; i += 1) {
+            const status = orderStatuses[i]!;
+            const placedAt = new Date(now.getTime() - i * 1.5 * 24 * 60 * 60 * 1000);
+            const lines = Array.from({ length: (i % 2) + 1 }, (_, j) => {
+              const item = createdCatalog[(i + j) % createdCatalog.length]!;
+              const quantity = ((i + j) % 3) + 1;
+              return {
+                ...item,
+                quantity,
+                totalCents: item.priceCents * quantity,
+              };
+            });
+            const totalCents = lines.reduce((sum, line) => sum + line.totalCents, 0);
+            const [order] = await db
+              .insert(orders)
+              .values({
+                organizationId: m.id,
+                storeId: activeStoreId,
+                externalId: `${m.slug}-order-${i + 1}`,
+                orderNumber: `#${1001 + i}`,
+                status,
+                financialStatus:
+                  status === 'cancelled'
+                    ? 'voided'
+                    : status === 'pending'
+                      ? 'pending'
+                      : 'paid',
+                totalCents,
+                currency: m.store.currency,
+                placedAt,
+              })
+              .returning();
+            await db.insert(orderItems).values(
+              lines.map((line) => ({
+                organizationId: m.id,
+                storeId: activeStoreId,
+                orderId: order!.id,
+                productId: line.productId,
+                variantId: line.variantId,
+                sku: line.sku,
+                title: line.title,
+                quantity: line.quantity,
+                unitPriceCents: line.priceCents,
+                totalCents: line.totalCents,
+              })),
+            );
+          }
+
+          await db.insert(alerts).values([
+            {
+              organizationId: m.id,
+              storeId: activeStoreId,
+              type: 'low_stock',
+              severity: 'critical',
+              status: 'open',
+              title: 'Low stock: Trail Jacket',
+              description:
+                'Only 4 units are left. At the current sales speed, stock runs out in about 4 days.',
+              evidenceJson: { sku: 'TJ-001', availableQty: 4 },
+            },
+            {
+              organizationId: m.id,
+              storeId: activeStoreId,
+              type: 'low_stock',
+              severity: 'warning',
+              status: 'open',
+              title: 'Low stock: Insulated Bottle',
+              description: 'Only 3 units are left in the default location.',
+              evidenceJson: { sku: 'IB-005', availableQty: 3 },
+            },
+            {
+              organizationId: m.id,
+              storeId: activeStoreId,
+              type: 'slow_moving',
+              severity: 'info',
+              status: 'open',
+              title: 'Slow-moving stock: Trail Backpack 30L',
+              description:
+                'No sales in the last 7 days. 12 units are still in stock.',
+              evidenceJson: { sku: 'TB-030', availableQty: 12 },
+            },
+          ]);
+
+          await db.insert(actionProposals).values({
+            organizationId: m.id,
+            storeId: activeStoreId,
+            proposedByType: 'ai',
+            actionType: 'inventory.restock',
+            payloadJson: {
+              sku: 'TJ-001',
+              title: 'Trail Jacket',
+              suggestedQuantity: 40,
+              reason: 'Low stock with steady sales',
+            },
+            status: 'pending',
+          });
+        }
       }
 
       const [intReq] = await db

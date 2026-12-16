@@ -1,14 +1,18 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   Bell,
   Box,
   CheckSquare,
+  CreditCard,
   LayoutDashboard,
+  Lock,
   LogOut,
+  Plug,
+  Receipt,
   Settings,
   ShoppingCart,
   Store,
@@ -16,6 +20,10 @@ import {
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input, cn } from '@aiem/ui';
 import { authClient } from '@/lib/auth-client';
 import { apiFetch } from '@/lib/api-client';
+import {
+  hasConnectedStore,
+  type WorkspaceSummary,
+} from '@/lib/workspace';
 
 export interface OrganizationItem {
   id: string;
@@ -24,23 +32,32 @@ export interface OrganizationItem {
   role: string;
 }
 
+export interface DashboardShellContext {
+  activeOrg: OrganizationItem;
+  organizations: OrganizationItem[];
+  summary: WorkspaceSummary | null;
+  summaryLoaded: boolean;
+  connected: boolean;
+  refreshSummary: () => void;
+}
+
 const NAV_ITEMS = [
   { href: '/dashboard', label: 'Overview', icon: LayoutDashboard },
   { href: '/stores', label: 'Stores', icon: Store },
-  { href: '/products', label: 'Products', icon: Box },
-  { href: '/orders', label: 'Orders', icon: ShoppingCart },
-  { href: '/alerts', label: 'Alerts', icon: Bell },
-  { href: '/approvals', label: 'Approvals', icon: CheckSquare },
+  { href: '/products', label: 'Products', icon: Box, requiresStore: true },
+  { href: '/orders', label: 'Orders', icon: ShoppingCart, requiresStore: true },
+  { href: '/alerts', label: 'Alerts', icon: Bell, requiresStore: true },
+  { href: '/approvals', label: 'Approvals', icon: CheckSquare, requiresStore: true },
+  { href: '/subscription', label: 'Subscription', icon: CreditCard },
+  { href: '/billing', label: 'Billing', icon: Receipt },
+  { href: '/integration', label: 'Integration', icon: Plug },
   { href: '/settings', label: 'Settings', icon: Settings },
 ];
 
 export function DashboardShell({
   children,
 }: {
-  children: (ctx: {
-    activeOrg: OrganizationItem;
-    organizations: OrganizationItem[];
-  }) => React.ReactNode;
+  children: (ctx: DashboardShellContext) => React.ReactNode;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -51,6 +68,8 @@ export function DashboardShell({
   const [orgName, setOrgName] = useState('');
   const [orgSlug, setOrgSlug] = useState('');
   const [orgError, setOrgError] = useState<string | null>(null);
+  const [summary, setSummary] = useState<WorkspaceSummary | null>(null);
+  const [summaryLoaded, setSummaryLoaded] = useState(false);
 
   useEffect(() => {
     if (!isPending && !session?.user) {
@@ -78,6 +97,22 @@ export function DashboardShell({
       })
       .finally(() => setLoadingOrgs(false));
   }, [session?.user]);
+
+  const refreshSummary = useCallback(() => {
+    if (!activeOrgId) return;
+    apiFetch<WorkspaceSummary>('/api/v1/workspace/summary', {
+      organizationId: activeOrgId,
+    })
+      .then((data) => setSummary(data))
+      .catch(() => setSummary(null))
+      .finally(() => setSummaryLoaded(true));
+  }, [activeOrgId]);
+
+  useEffect(() => {
+    setSummary(null);
+    setSummaryLoaded(false);
+    refreshSummary();
+  }, [refreshSummary]);
 
   const handleCreateOrg = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -108,6 +143,7 @@ export function DashboardShell({
   }
 
   const activeOrg = orgs.find((o) => o.id === activeOrgId) ?? orgs[0];
+  const connected = hasConnectedStore(summary);
 
   if (!activeOrg) {
     return (
@@ -168,7 +204,7 @@ export function DashboardShell({
         <div className="border-b border-slate-200 p-4">
           <div className="flex items-center justify-between">
             <span className="text-base font-bold tracking-tight">AIEM</span>
-            <Badge variant="secondary">Phase 1</Badge>
+            <Badge variant="secondary">Merchant</Badge>
           </div>
           <select
             aria-label="Active organization"
@@ -185,12 +221,42 @@ export function DashboardShell({
               </option>
             ))}
           </select>
+          <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500">
+            <span
+              className={cn(
+                'h-2 w-2 rounded-full',
+                connected ? 'bg-emerald-500' : 'bg-slate-300',
+              )}
+            />
+            {summaryLoaded
+              ? connected
+                ? 'Store connected'
+                : 'No connected store'
+              : 'Checking store...'}
+          </div>
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.href;
+            const locked = Boolean(item.requiresStore) && !connected;
+
+            if (locked) {
+              return (
+                <Link
+                  key={item.href}
+                  href="/stores"
+                  title="Connect a store to unlock this page"
+                  className="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium text-slate-400 hover:bg-slate-50 hover:text-slate-500"
+                >
+                  <Icon className="h-4 w-4" />
+                  {item.label}
+                  <Lock className="ml-auto h-3.5 w-3.5" />
+                </Link>
+              );
+            }
+
             return (
               <Link
                 key={item.href}
@@ -228,7 +294,16 @@ export function DashboardShell({
         </div>
       </aside>
 
-      <main className="flex-1 p-8">{children({ activeOrg, organizations: orgs })}</main>
+      <main className="flex-1 p-8">
+        {children({
+          activeOrg,
+          organizations: orgs,
+          summary,
+          summaryLoaded,
+          connected,
+          refreshSummary,
+        })}
+      </main>
     </div>
   );
 }

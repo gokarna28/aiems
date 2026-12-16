@@ -11,7 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { decryptSecret } from '@aiem/auth/credentials';
-import { and, eq, isNull, storeCredentials, stores, type Database, webhookEvents } from '@aiem/database';
+import { and, eq, isNull, sql, storeCredentials, stores, type Database, webhookEvents } from '@aiem/database';
 import { verifyWebhookSignature } from '@aiem/integration-sdk';
 import { webhookEnvelopeSchema } from '@aiem/validation';
 import type { ApiEnv } from '../../common/config';
@@ -28,13 +28,32 @@ export class IngestController {
 
   @Post('ping')
   @UseGuards(StoreApiKeyGuard)
-  ping(@Req() req: AuthenticatedRequest) {
+  async ping(@Req() req: AuthenticatedRequest) {
+    const storeId = req.storeAuth?.storeId;
+    if (storeId) {
+      await this.markStoreConnected(storeId);
+    }
+
     return {
       ok: true,
       organizationId: req.storeAuth?.organizationId,
       storeId: req.storeAuth?.storeId,
       scopes: req.storeAuth?.scopes,
     };
+  }
+
+  private async markStoreConnected(storeId: string) {
+    const now = new Date();
+    await this.db
+      .update(stores)
+      .set({
+        status: 'connected',
+        lastSyncedAt: now,
+        integratedAt: sql`coalesce(${stores.integratedAt}, now())`,
+        lastErrorMessage: null,
+        updatedAt: now,
+      })
+      .where(eq(stores.id, storeId));
   }
 
   @Post('webhooks/:storeId')
@@ -102,6 +121,7 @@ export class IngestController {
 
     const envelope = parseWithZod(webhookEnvelopeSchema, body);
     const now = new Date();
+    await this.markStoreConnected(storeId);
     await this.db.insert(webhookEvents).values({
       organizationId: organizationId,
       storeId: storeId,

@@ -11,7 +11,7 @@ import { API_ENV } from './common/infrastructure.module';
 import type { ApiEnv } from './common/config';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
   const env = app.get<ApiEnv>(API_ENV);
 
   app.enableCors({

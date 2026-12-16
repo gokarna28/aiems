@@ -210,7 +210,7 @@ export class AdminSubscriptionsService {
       pageSize: query.pageSize,
       totalPages: Math.max(Math.ceil(totalRows / query.pageSize), 1),
       filters: {
-        statuses: ['trial', 'active', 'expired', 'cancelled'],
+        statuses: ['trial', 'active', 'past_due', 'expired', 'cancelled'],
         plans: planRows,
       },
     };
