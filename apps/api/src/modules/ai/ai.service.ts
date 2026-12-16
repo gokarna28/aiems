@@ -32,11 +32,12 @@ import {
   type AiModelInfo,
   type AiProvider,
   type AiProviderMetadata,
-  type AiMessage,
   type AiToolCall,
 } from './ai-provider.interface';
 import { AiProviderFactory } from './ai-provider.factory';
 import { DEFAULT_GEMINI_MODEL } from './providers/gemini.provider';
+import { z } from 'zod';
+import type { AiMessage, AiMessageContent } from '@aiem/types';
 
 const DEFAULT_PROVIDER: AiProviderId = 'gemini';
 const API_KEY_MASK = '••••••••';
@@ -110,7 +111,7 @@ export type AiToolExecutionResult =
 export interface AiToolDefinition {
   name: string;
   description: string;
-  inputSchema: unknown;
+  inputSchema: z.ZodSchema;
   execute: (
     args: Record<string, unknown>,
     context: AiToolExecutionContext,
@@ -119,8 +120,80 @@ export interface AiToolDefinition {
 
 export interface AiToolExecutionContext {
   readonly toolName: string;
-  readonly callerAdmin: AdminContext;
+  readonly caller: AiToolCaller;
+  readonly scope: AiToolScope;
   readonly ipAddress?: string;
+}
+
+export interface AiToolCaller {
+  readonly userId: string;
+  readonly email: string;
+  readonly name: string;
+  readonly platformRole: import('@aiem/types').PlatformRole;
+  readonly isPlatformAdmin: boolean;
+}
+
+export interface AiToolScope {
+  readonly mode: 'demo' | 'tenant';
+  readonly storeId?: string;
+}
+
+function validateToolArgs(tool: AiToolDefinition, args: Record<string, unknown>): Record<string, unknown> {
+  const result = tool.inputSchema.safeParse(args);
+  if (!result.success) {
+    const issues = result.error.issues.map((issue) => issue.message).join('; ');
+    throw new AiProviderError(
+      'invalid_request',
+      `Tool ${tool.name} received invalid arguments: ${issues}.`,
+    );
+  }
+  return result.data as Record<string, unknown>;
+}
+
+export function extractZodJsonSchema<T>(schema: z.ZodSchema<T>): Record<string, unknown> | undefined {
+  return toJsonSchemaNode(schema);
+}
+
+function toJsonSchemaNode(node: unknown): Record<string, unknown> | undefined {
+  if (!node || typeof node !== 'object') return undefined;
+  const def: unknown = (node as unknown as { _def?: unknown })._def;
+  const typedDef = def && typeof def === 'object' ? (def as Record<string, unknown>) : undefined;
+  if (!typedDef) return undefined;
+  if ('schema' in typedDef) {
+    return toJsonSchemaNode(typedDef.schema);
+  }
+  const type = typedDef.type as string | undefined;
+  if (type === 'string') return { type: 'string' };
+  if (type === 'number') return { type: 'number' };
+  if (type === 'integer') return { type: 'integer' };
+  if (type === 'boolean') return { type: 'boolean' };
+  if (type === 'array') {
+    const items = typedDef.items;
+    if (Array.isArray(items) && items.length > 0) {
+      return { type: 'array', items: toJsonSchemaNode(items[0]) };
+    }
+  }
+  if (type === 'object') {
+    const properties = typedDef.properties;
+    if (Array.isArray(properties)) {
+      const propertyMap: Record<string, unknown> = {};
+      const required: string[] = [];
+      for (const property of properties) {
+        const typedProperty = property && typeof property === 'object' ? (property as Record<string, unknown>) : undefined;
+        if (!typedProperty) continue;
+        const key = typedProperty.key as string | undefined;
+        if (!key) continue;
+        if (typedProperty.schema) {
+          propertyMap[key] = toJsonSchemaNode(typedProperty.schema);
+        }
+        if (typedProperty.required) {
+          required.push(key);
+        }
+      }
+      return { type: 'object', properties: Object.keys(propertyMap).length > 0 ? propertyMap : undefined, required: required.length > 0 ? required : undefined };
+    }
+  }
+  return undefined;
 }
 
 @Injectable()
@@ -144,15 +217,19 @@ export class AiService {
         name: 'get_store_sales_summary',
         description:
           'Retrieves a sample ecommerce sales summary for a specified date range. This demo tool uses clearly labeled sample data and does not access production merchant data.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            start_date: { type: 'string' },
-            end_date: { type: 'string' },
-          },
-          required: ['start_date', 'end_date'],
-        },
+        inputSchema: z.object({
+          start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.'),
+          end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.'),
+        }).refine((data) => data.start_date <= data.end_date, {
+          message: 'start_date must be on or before end_date.',
+        }),
         execute: async (args, context) => {
+          if (context.scope.mode !== 'demo') {
+            return {
+              ok: false,
+              error: 'This demonstration tool is only available in demo mode.',
+            };
+          }
           if (typeof args.start_date !== 'string' || typeof args.end_date !== 'string') {
             return { ok: false, error: 'start_date and end_date must be strings.' };
           }
@@ -693,53 +770,61 @@ export class AiService {
   async generateText(
     request: Omit<AiGenerationRequest, 'model'>,
   ): Promise<AiGenerationResult> {
-    const row = this.assertReadyForGeneration(
-      await this.getRow(DEFAULT_PROVIDER),
-    );
-    const apiKey = this.decryptStoredKey(row.apiKeyEncrypted);
-    const provider = this.providers.get(row.provider);
-    return provider.generateText(apiKey, {
-      ...request,
-      model: row.model,
-    });
+    return this.generateOrchestrated(request);
   }
 
   async generateWithTools(
     request: Omit<AiGenerationRequest, 'model'>,
   ): Promise<AiGenerationResult> {
-    const row = this.assertReadyForGeneration(
-      await this.getRow(DEFAULT_PROVIDER),
-    );
-    const apiKey = this.decryptStoredKey(row.apiKeyEncrypted);
-    const provider = this.providers.get(row.provider);
-    if (!request.tools || request.tools.length === 0) {
-      return provider.generateText(apiKey, {
-        ...request,
-        model: row.model,
-      });
-    }
-    const toolResult = await this.executeToolRoundTrip(
-      apiKey,
-      provider,
-      row.model,
-      request,
-    );
-    return toolResult;
+    return this.generateOrchestrated(request, { maxRounds: 5 });
   }
 
   async generateWithHistory(
     request: Omit<AiGenerationRequest, 'model'>,
-    history: Parameters<AiProvider['generateWithHistory']>[2],
+    history: AiMessage[],
   ): Promise<AiGenerationResult> {
+    return this.generateOrchestrated(request, { history, maxRounds: 5 });
+  }
+
+  async generateStructured<T>(
+    schema: z.ZodSchema<T>,
+    request: Omit<AiGenerationRequest, 'model' | 'responseJsonSchema'>,
+  ): Promise<T> {
     const row = this.assertReadyForGeneration(
       await this.getRow(DEFAULT_PROVIDER),
     );
     const apiKey = this.decryptStoredKey(row.apiKeyEncrypted);
     const provider = this.providers.get(row.provider);
-    return provider.generateWithHistory(apiKey, {
+    const jsonSchema = extractZodJsonSchema(schema);
+    const result = await provider.generateText(apiKey, {
       ...request,
       model: row.model,
-    }, history);
+      responseJsonSchema: jsonSchema,
+    });
+    if (!result.text.trim()) {
+      throw new AiProviderError(
+        'invalid_response',
+        'Structured generation returned empty output.',
+      );
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(result.text);
+    } catch {
+      throw new AiProviderError(
+        'invalid_response',
+        'Structured generation returned invalid JSON.',
+      );
+    }
+    const validation = schema.safeParse(parsed);
+    if (!validation.success) {
+      const issues = validation.error.issues.map((issue) => issue.message).join('; ');
+      throw new AiProviderError(
+        'invalid_request',
+        `Structured generation output failed validation: ${issues}.`,
+      );
+    }
+    return validation.data;
   }
 
   async executeToolRoundTrip(
@@ -750,10 +835,19 @@ export class AiService {
     options?: { maxRounds?: number },
   ): Promise<AiGenerationResult> {
     const maxRounds = options?.maxRounds ?? 5;
+    const toolDeclarations = request.tools ?? [];
+    const scope: AiToolScope = { mode: 'demo' };
+    const caller: AiToolCaller = {
+      userId: 'system-ai',
+      email: 'ai-system@local',
+      name: 'AI system',
+      platformRole: 'super_admin',
+      isPlatformAdmin: true,
+    };
     let currentRequest = { ...request, model };
     for (let round = 0; round < maxRounds; round += 1) {
       const generation =
-        request.tools && request.tools.length > 0
+        toolDeclarations.length > 0
           ? await provider.generateWithTools(apiKey, currentRequest)
           : await provider.generateText(apiKey, currentRequest);
       if (generation.toolCalls.length === 0) {
@@ -761,7 +855,9 @@ export class AiService {
       }
       const toolResults = await this.executeToolCalls(
         generation.toolCalls,
-        request.tools ?? [],
+        toolDeclarations,
+        caller,
+        scope,
       );
       const nextHistory: AiMessage[] = [
         {
@@ -806,9 +902,98 @@ export class AiService {
       'The tool call round trip exceeded the maximum number of rounds.',
     );
   }
+
+  async generateOrchestrated(
+    request: Omit<AiGenerationRequest, 'model'>,
+    options?: { history?: AiMessage[]; maxRounds?: number },
+  ): Promise<AiGenerationResult> {
+    const row = this.assertReadyForGeneration(
+      await this.getRow(DEFAULT_PROVIDER),
+    );
+    const apiKey = this.decryptStoredKey(row.apiKeyEncrypted);
+    const provider = this.providers.get(row.provider);
+    const model = row.model;
+
+    if (options?.history && options.history.length > 0) {
+      const toolDeclarations = request.tools ?? [];
+      const scope: AiToolScope = { mode: 'demo' };
+      const caller: AiToolCaller = {
+        userId: 'system-ai',
+        email: 'ai-system@local',
+        name: 'AI system',
+        platformRole: 'super_admin',
+        isPlatformAdmin: true,
+      };
+      let currentRequest = { ...request, model, prompt: '' };
+      let nextHistory = options.history;
+      for (let round = 0; round < (options?.maxRounds ?? 5); round += 1) {
+        const generation =
+          toolDeclarations.length > 0
+            ? await provider.generateWithTools(apiKey, { ...currentRequest, model })
+            : await provider.generateWithHistory(apiKey, { ...currentRequest, model }, nextHistory);
+        if (generation.toolCalls.length === 0) {
+          return generation;
+        }
+        const toolResults = await this.executeToolCalls(
+          generation.toolCalls,
+          toolDeclarations,
+          caller,
+          scope,
+        );
+        nextHistory = [
+          ...nextHistory,
+          {
+            role: 'model',
+            content: generation.toolCalls.map((call) => ({
+              kind: 'toolCall' as const,
+              toolName: call.name,
+              args: call.args,
+              toolCallId: call.id ?? `tool-call-${round + 1}-${call.name}`,
+            })),
+          },
+          {
+            role: 'function',
+            content: toolResults.map((result) => {
+              const safe: string | Record<string, unknown> =
+                typeof result.result === 'string'
+                  ? result.result
+                  : result.result && typeof result.result === 'object' && !Array.isArray(result.result)
+                    ? (result.result as Record<string, unknown>)
+                    : { value: result.result };
+              return {
+                kind: 'toolResult' as const,
+                toolName: result.toolName,
+                toolCallId: result.toolCallId,
+                result: safe,
+              };
+            }),
+          },
+        ];
+        currentRequest = { ...currentRequest, prompt: '' };
+      }
+      throw new AiProviderError(
+        'invalid_request',
+        'The tool call round trip exceeded the maximum number of rounds.',
+      );
+    }
+
+    if (request.tools && request.tools.length > 0) {
+      return this.executeToolRoundTrip(
+        apiKey,
+        provider,
+        model,
+        request,
+        options,
+      );
+    }
+    return provider.generateText(apiKey, { ...request, model });
+  }
+
   private async executeToolCalls(
     toolCalls: AiToolCall[],
     toolDeclarations: AiGenerationRequest['tools'],
+    caller: AiToolCaller,
+    scope: AiToolScope,
   ): Promise<Array<{ toolName: string; toolCallId: string; result: unknown }>> {
     const declared = new Map(
       (toolDeclarations ?? []).map((tool) => [tool.name, tool]),
@@ -840,14 +1025,24 @@ export class AiService {
         });
         continue;
       }
-      const execution = await tool.execute(call.args, {
+      let args: Record<string, unknown>;
+      try {
+        args = validateToolArgs(tool, call.args);
+      } catch (error) {
+        const providerError = error instanceof AiProviderError ? error : null;
+        results.push({
+          toolName: call.name,
+          toolCallId: call.id ?? `tool-call-${call.name}`,
+          result: {
+            error: providerError?.message ?? 'Tool arguments are invalid.',
+          },
+        });
+        continue;
+      }
+      const execution = await tool.execute(args, {
         toolName: call.name,
-        callerAdmin: {
-          userId: 'system-ai',
-          email: 'ai-system@local',
-          name: 'AI system',
-          platformRole: 'super_admin',
-        },
+        caller,
+        scope,
       });
       results.push({
         toolName: call.name,

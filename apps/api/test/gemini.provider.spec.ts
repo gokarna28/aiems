@@ -242,6 +242,7 @@ describe('GeminiProvider (unit)', () => {
         prompt: 'hello',
       }),
     ).rejects.toMatchObject({ code: 'model_not_found' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('maps rate limit responses', async () => {
@@ -262,6 +263,7 @@ describe('GeminiProvider (unit)', () => {
         prompt: 'hello',
       }),
     ).rejects.toMatchObject({ code: 'rate_limited' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('maps quota exhaustion responses', async () => {
@@ -286,6 +288,7 @@ describe('GeminiProvider (unit)', () => {
         prompt: 'hello',
       }),
     ).rejects.toMatchObject({ code: 'quota_exceeded' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('maps network failures', async () => {
@@ -302,6 +305,7 @@ describe('GeminiProvider (unit)', () => {
         prompt: 'hello',
       }),
     ).rejects.toMatchObject({ code: 'network_error' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('lists only models that support generateContent', async () => {
@@ -353,7 +357,7 @@ describe('GeminiProvider (unit)', () => {
       finishReason: 'STOP',
       durationMs: 0,
     });
-    const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     const body = JSON.parse(String(init.body));
     expect(body.contents[0].parts[0].text).toBe('Return text');
   });
@@ -380,7 +384,7 @@ describe('GeminiProvider (unit)', () => {
       model: 'gemini-3.8-flash',
       finishReason: 'STOP',
     });
-    const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     const body = JSON.parse(String(init.body));
     expect(body.systemInstruction).toEqual({ parts: [{ text: 'Be brief.' }] });
     expect(body.generationConfig.responseMimeType).toBe('application/json');
@@ -415,7 +419,7 @@ describe('GeminiProvider (unit)', () => {
       { name: 'store_overview', args: { storeId: 'store-1' } },
     ]);
     expect(result.text).toBe('');
-    const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     const body = JSON.parse(String(init.body));
     expect(body.tools[0].functionDeclarations[0].name).toBe('store_overview');
   });
@@ -451,7 +455,7 @@ describe('GeminiProvider (unit)', () => {
     }, history);
 
     expect(result.text).toBe('Electronics');
-    const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     const body = JSON.parse(String(init.body));
     expect(body.contents).toHaveLength(5);
     expect(body.systemInstruction).toEqual({ parts: [{ text: 'You summarize ecommerce data.' }] });
@@ -501,7 +505,7 @@ describe('GeminiProvider (unit)', () => {
     }, history);
 
     expect(result.text).toBe('Final answer');
-    const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     const body = JSON.parse(String(init.body));
     expect(body.contents).toHaveLength(4);
     expect(body.contents[0].role).toBe('model');
@@ -610,6 +614,7 @@ describe('GeminiProvider error behavior', () => {
   it('maps timeout status to connection_timeout', async () => {
     const fetchMock = jest
       .fn()
+      .mockResolvedValueOnce(jsonResponse(200, modelMetadata()))
       .mockResolvedValue(
         jsonResponse(408, { error: { code: 408, message: 'Request timeout', status: 'DEADLINE_EXCEEDED' } }),
       );
@@ -622,5 +627,6 @@ describe('GeminiProvider error behavior', () => {
         prompt: 'Reply',
       }),
     ).rejects.toMatchObject({ code: 'connection_timeout' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
