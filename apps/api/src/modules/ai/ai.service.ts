@@ -30,7 +30,10 @@ import {
   type AiGenerationRequest,
   type AiGenerationResult,
   type AiModelInfo,
+  type AiProvider,
   type AiProviderMetadata,
+  type AiMessage,
+  type AiToolCall,
 } from './ai-provider.interface';
 import { AiProviderFactory } from './ai-provider.factory';
 import { DEFAULT_GEMINI_MODEL } from './providers/gemini.provider';
@@ -100,16 +103,84 @@ function resetConnectionFields(configVersion: string) {
   };
 }
 
+export type AiToolExecutionResult =
+  | { ok: true; output: unknown }
+  | { ok: false; error: string };
+
+export interface AiToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: unknown;
+  execute: (
+    args: Record<string, unknown>,
+    context: AiToolExecutionContext,
+  ) => Promise<AiToolExecutionResult>;
+}
+
+export interface AiToolExecutionContext {
+  readonly toolName: string;
+  readonly callerAdmin: AdminContext;
+  readonly ipAddress?: string;
+}
+
 @Injectable()
 export class AiService {
   private readonly testsInFlight = new Set<AiProviderId>();
+  private readonly tools = new Map<string, AiToolDefinition>();
 
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: Database,
     @Inject(API_ENV) private readonly env: ApiEnv,
     private readonly providers: AiProviderFactory,
     private readonly audit: AdminAuditService,
-  ) {}
+  ) {
+    this.registerDemoTools();
+  }
+
+  private registerDemoTools(): void {
+    this.tools.set(
+      'get_store_sales_summary',
+      {
+        name: 'get_store_sales_summary',
+        description:
+          'Retrieves a sample ecommerce sales summary for a specified date range. This demo tool uses clearly labeled sample data and does not access production merchant data.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            start_date: { type: 'string' },
+            end_date: { type: 'string' },
+          },
+          required: ['start_date', 'end_date'],
+        },
+        execute: async (args, context) => {
+          if (typeof args.start_date !== 'string' || typeof args.end_date !== 'string') {
+            return { ok: false, error: 'start_date and end_date must be strings.' };
+          }
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(args.start_date)) {
+            return { ok: false, error: 'start_date must be YYYY-MM-DD.' };
+          }
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(args.end_date)) {
+            return { ok: false, error: 'end_date must be YYYY-MM-DD.' };
+          }
+          if (args.start_date > args.end_date) {
+            return { ok: false, error: 'start_date must be on or before end_date.' };
+          }
+          return {
+            ok: true,
+            output: {
+              note: 'This is a demonstration tool using sample data. It does not access production merchant data.',
+              start_date: args.start_date,
+              end_date: args.end_date,
+              total_orders: 120,
+              gross_sales: 150000,
+              net_sales: 138000,
+              currency: 'NPR',
+            },
+          };
+        },
+      },
+    );
+  }
 
   private defaultModel(): string {
     const configured = this.env.GEMINI_DEFAULT_MODEL?.trim();
@@ -619,10 +690,6 @@ export class AiService {
     return row as ConfigRow & { apiKeyEncrypted: string };
   }
 
-  /**
-   * Internal service-level generation for the future central AI orchestrator.
-   * It uses the saved provider configuration and the configured model.
-   */
   async generateText(
     request: Omit<AiGenerationRequest, 'model'>,
   ): Promise<AiGenerationResult> {
@@ -645,9 +712,151 @@ export class AiService {
     );
     const apiKey = this.decryptStoredKey(row.apiKeyEncrypted);
     const provider = this.providers.get(row.provider);
-    return provider.generateWithTools(apiKey, {
+    if (!request.tools || request.tools.length === 0) {
+      return provider.generateText(apiKey, {
+        ...request,
+        model: row.model,
+      });
+    }
+    const toolResult = await this.executeToolRoundTrip(
+      apiKey,
+      provider,
+      row.model,
+      request,
+    );
+    return toolResult;
+  }
+
+  async generateWithHistory(
+    request: Omit<AiGenerationRequest, 'model'>,
+    history: Parameters<AiProvider['generateWithHistory']>[2],
+  ): Promise<AiGenerationResult> {
+    const row = this.assertReadyForGeneration(
+      await this.getRow(DEFAULT_PROVIDER),
+    );
+    const apiKey = this.decryptStoredKey(row.apiKeyEncrypted);
+    const provider = this.providers.get(row.provider);
+    return provider.generateWithHistory(apiKey, {
       ...request,
       model: row.model,
-    });
+    }, history);
+  }
+
+  async executeToolRoundTrip(
+    apiKey: string,
+    provider: AiProvider,
+    model: string,
+    request: Omit<AiGenerationRequest, 'model'>,
+    options?: { maxRounds?: number },
+  ): Promise<AiGenerationResult> {
+    const maxRounds = options?.maxRounds ?? 5;
+    let currentRequest = { ...request, model };
+    for (let round = 0; round < maxRounds; round += 1) {
+      const generation =
+        request.tools && request.tools.length > 0
+          ? await provider.generateWithTools(apiKey, currentRequest)
+          : await provider.generateText(apiKey, currentRequest);
+      if (generation.toolCalls.length === 0) {
+        return generation;
+      }
+      const toolResults = await this.executeToolCalls(
+        generation.toolCalls,
+        request.tools ?? [],
+      );
+      const nextHistory: AiMessage[] = [
+        {
+          role: 'model',
+          content: generation.toolCalls.map((call) => ({
+            kind: 'toolCall' as const,
+            toolName: call.name,
+            args: call.args,
+            toolCallId: call.id ?? `tool-call-${round + 1}-${call.name}`,
+          })),
+        },
+        {
+          role: 'function',
+          content: toolResults.map((result) => {
+            const safe: string | Record<string, unknown> =
+              typeof result.result === 'string'
+                ? result.result
+                : result.result && typeof result.result === 'object' && !Array.isArray(result.result)
+                  ? (result.result as Record<string, unknown>)
+                  : { value: result.result };
+            return {
+              kind: 'toolResult' as const,
+              toolName: result.toolName,
+              toolCallId: result.toolCallId,
+              result: safe,
+            };
+          }),
+        },
+      ];
+      currentRequest = { ...currentRequest, prompt: '' };
+      const nextResult = await provider.generateWithHistory(
+        apiKey,
+        currentRequest,
+        nextHistory,
+      );
+      if (nextResult.toolCalls.length === 0) {
+        return nextResult;
+      }
+    }
+    throw new AiProviderError(
+      'invalid_request',
+      'The tool call round trip exceeded the maximum number of rounds.',
+    );
+  }
+  private async executeToolCalls(
+    toolCalls: AiToolCall[],
+    toolDeclarations: AiGenerationRequest['tools'],
+  ): Promise<Array<{ toolName: string; toolCallId: string; result: unknown }>> {
+    const declared = new Map(
+      (toolDeclarations ?? []).map((tool) => [tool.name, tool]),
+    );
+    const results: Array<{
+      toolName: string;
+      toolCallId: string;
+      result: unknown;
+    }> = [];
+    for (const call of toolCalls) {
+      const tool = this.tools.get(call.name);
+      if (!tool) {
+        results.push({
+          toolName: call.name,
+          toolCallId: call.id ?? `tool-call-${call.name}`,
+          result: {
+            error: `Unknown tool: ${call.name}.`,
+          },
+        });
+        continue;
+      }
+      if (toolDeclarations && !declared.has(call.name)) {
+        results.push({
+          toolName: call.name,
+          toolCallId: call.id ?? `tool-call-${call.name}`,
+          result: {
+            error: `Tool ${call.name} was not declared in this request.`,
+          },
+        });
+        continue;
+      }
+      const execution = await tool.execute(call.args, {
+        toolName: call.name,
+        callerAdmin: {
+          userId: 'system-ai',
+          email: 'ai-system@local',
+          name: 'AI system',
+          platformRole: 'super_admin',
+        },
+      });
+      results.push({
+        toolName: call.name,
+        toolCallId: call.id ?? `tool-call-${call.name}`,
+        result: execution.ok
+          ? execution.output
+          : { error: execution.error },
+      });
+    }
+    return results;
   }
 }

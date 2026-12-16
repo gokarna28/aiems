@@ -1,9 +1,11 @@
 import type {
   AiConnectionStatus,
   AiMessage,
+  AiMessageContent,
   AiProviderId,
 } from '@aiem/types';
 
+export type { AiMessage, AiMessageContent };
 export type AiProviderErrorCode =
   | 'invalid_api_key'
   | 'permission_denied'

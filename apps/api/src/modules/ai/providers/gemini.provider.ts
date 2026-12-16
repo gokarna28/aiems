@@ -333,18 +333,9 @@ function buildGeminiContents(
     }
   }
 
-  const userParts: Array<Record<string, unknown>> = [{ text: request.prompt }];
-  if (request.tools && request.tools.length > 0) {
-    userParts.push({
-      functionCall: {
-        name: '_generate_with_tools',
-        args: {},
-      },
-    });
-  }
   contents.push({
     role: 'user',
-    parts: userParts,
+    parts: [{ text: request.prompt }],
   });
 
   return contents;
@@ -587,6 +578,19 @@ export class GeminiProvider implements AiProvider {
     };
   }
 
+
+  private async resolveModelId(apiKey: string, model: string, validate: boolean): Promise<string> {
+    const modelId = normalizeGeminiModelId(model);
+    if (!modelId) {
+      throw new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found);
+    }
+    if (validate) {
+      const modelInfo = await this.validateModel(apiKey, modelId);
+      return modelInfo.id;
+    }
+    return modelId;
+  }
+
   private parseUsage(data: Record<string, unknown>): AiUsageMetadata {
     const usageRaw = asRecord(data.usageMetadata);
     const inputTokens = asNumberOrNull(usageRaw.promptTokenCount);
@@ -706,11 +710,9 @@ export class GeminiProvider implements AiProvider {
     request: AiGenerationRequest,
     history: AiMessage[] | null,
     startedAt: number,
+    validateModel = false,
   ): Promise<AiGenerationResult> {
-    const modelId = normalizeGeminiModelId(request.model);
-    if (!modelId) {
-      throw new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found);
-    }
+    const modelId = await this.resolveModelId(apiKey, request.model, validateModel);
     const contents = buildGeminiContents(request, history);
     const data = await this.requestJson(
       `/models/${encodeURIComponent(modelId)}:generateContent`,
@@ -725,9 +727,8 @@ export class GeminiProvider implements AiProvider {
     request: AiGenerationRequest,
   ): Promise<AiGenerationResult> {
     const startedAt = this.now();
-    const { tools: _tools, ...rest } = request;
     const { tools, ...requestWithoutTools } = request;
-    return this.generate(apiKey, requestWithoutTools, null, startedAt);
+    return this.generate(apiKey, requestWithoutTools, null, startedAt, false);
   }
 
   async generateWithTools(
@@ -742,26 +743,7 @@ export class GeminiProvider implements AiProvider {
     }
     const startedAt = this.now();
     const { tools, ...rest } = request;
-    const result = await this.generate(apiKey, rest, null, startedAt);
-    if (result.toolCalls.length === 0) {
-      return result;
-    }
-    const toolResults: AiMessageContent[] = result.toolCalls.map((call, index) => {
-      const toolCallId = call.id ?? `tool-call-${index + 1}`;
-      return {
-        kind: 'toolCall' as const,
-        toolName: call.name,
-        args: call.args,
-        toolCallId,
-      };
-    });
-    const history: AiMessage[] = [
-      {
-        role: 'model',
-        content: toolResults,
-      },
-    ];
-    return this.generate(apiKey, rest, history, startedAt);
+    return this.generate(apiKey, rest, null, startedAt, false);
   }
 
   async generateWithHistory(
@@ -771,7 +753,7 @@ export class GeminiProvider implements AiProvider {
   ): Promise<AiGenerationResult> {
     const startedAt = this.now();
     const { tools, ...rest } = request;
-    return this.generate(apiKey, rest, history, startedAt);
+    return this.generate(apiKey, rest, history, startedAt, false);
   }
 
   async testConnection(
@@ -780,10 +762,8 @@ export class GeminiProvider implements AiProvider {
   ): Promise<AiConnectionTestResult> {
     const startedAt = this.now();
     let stage: AiConnectionTestStage = 'model_access';
-    let modelId = normalizeGeminiModelId(model);
     try {
       const modelInfo = await this.validateModel(apiKey, model);
-      modelId = modelInfo.id;
       stage = 'generation';
       const result = await this.generateText(apiKey, {
         model: modelInfo.id,
@@ -813,7 +793,7 @@ export class GeminiProvider implements AiProvider {
       return {
         ok: false,
         provider: this.id,
-        model: modelId,
+        model: normalizeGeminiModelId(model),
         errorCode: providerError.code,
         httpStatus: providerError.status ?? null,
         message: providerError.message,
