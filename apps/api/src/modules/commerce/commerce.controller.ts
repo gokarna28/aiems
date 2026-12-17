@@ -5,6 +5,7 @@ import { CurrentTenant, parseWithZod } from '../../common/request.utils';
 import { TenantOrgGuard } from '../../common/tenant.guard';
 import { CommerceService } from './commerce.service';
 import { WooCommerceService } from './woocommerce.service';
+import { MetricsService } from './metrics.service';
 
 const PAGE_SIZE = 20;
 
@@ -19,6 +20,7 @@ export class CommerceController {
   constructor(
     private readonly commerceService: CommerceService,
     private readonly woocommerceService: WooCommerceService,
+    private readonly metricsService: MetricsService,
   ) {}
 
   @Get('overview')
@@ -26,11 +28,13 @@ export class CommerceController {
     return this.commerceService.overview(ctx);
   }
 
+  @Get('metrics')
+  async metrics(@CurrentTenant() ctx: TenantContext) {
+    return this.metricsService.overview(ctx);
+  }
+
   @Get('products')
-  products(
-    @CurrentTenant() ctx: TenantContext,
-    @Query() query: Record<string, string | undefined>,
-  ) {
+  products(@CurrentTenant() ctx: TenantContext, @Query() query: Record<string, string | undefined>) {
     return this.commerceService.listProducts(ctx, {
       search: query.search?.trim() || undefined,
       storeId: query.storeId || undefined,
@@ -40,10 +44,7 @@ export class CommerceController {
   }
 
   @Get('orders')
-  orders(
-    @CurrentTenant() ctx: TenantContext,
-    @Query() query: Record<string, string | undefined>,
-  ) {
+  orders(@CurrentTenant() ctx: TenantContext, @Query() query: Record<string, string | undefined>) {
     return this.commerceService.listOrders(ctx, {
       search: query.search?.trim() || undefined,
       status: query.status || undefined,
@@ -64,30 +65,19 @@ export class CommerceController {
   }
 
   @Post('stores/:storeId/woocommerce/connect')
-  connectWooCommerce(
-    @CurrentTenant() ctx: TenantContext,
-    @Param('storeId') storeId: string,
-    @Body() body: unknown,
-  ) {
+  connectWooCommerce(@CurrentTenant() ctx: TenantContext, @Param('storeId') storeId: string, @Body() body: unknown) {
     const input = parseWithZod(woocommerceConnectSchema, body);
     return this.woocommerceService.connectStore(ctx, storeId, input);
   }
 
   @Post('stores/:storeId/sync')
-  triggerSync(
-    @CurrentTenant() ctx: TenantContext,
-    @Param('storeId') storeId: string,
-    @Body() body: unknown,
-  ) {
+  triggerSync(@CurrentTenant() ctx: TenantContext, @Param('storeId') storeId: string, @Body() body: unknown) {
     const input = parseWithZod(triggerSyncSchema, body ?? {});
     return this.woocommerceService.triggerSync(ctx, storeId, input);
   }
 
   @Get('stores/:storeId/sync-status')
-  syncStatus(
-    @CurrentTenant() ctx: TenantContext,
-    @Param('storeId') storeId: string,
-  ) {
+  syncStatus(@CurrentTenant() ctx: TenantContext, @Param('storeId') storeId: string) {
     return this.woocommerceService.getSyncStatus(ctx, storeId);
   }
 }
