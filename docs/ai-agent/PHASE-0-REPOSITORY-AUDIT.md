@@ -5,6 +5,8 @@ Scope: Audit only. No application code, schema, dependency, or configuration cha
 
 Revision: The phase sequence was revised after review of this audit. Phase 1 is now the secure agent foundation only. Commerce data comes next (Phase 2), then deterministic analytics (Phase 3), then merchant-facing conversational BI with real data (Phase 4). See Section 9 and `docs/ai-agent/PHASE-1-IMPLEMENTATION-SPEC.md`.
 
+Revision 2: Phase 1 prepares reusable usage and rate-limit infrastructure only. Actual AI request/token metering and active generation rate limiting move to Phase 4. Phase 1 also adds fail-closed organization resolution, conversation lifecycle rules, database-level composite foreign key integrity, and keeps `store.metadata.read` internal with no public execution endpoint.
+
 ---
 
 ## 1. Current Architecture
@@ -154,7 +156,7 @@ Implemented and working:
 
 ### 3.3 Security observations
 - Tenant isolation currently relies on application-level joins/filters with `organizationId`. There are no PostgreSQL RLS policies. Every AI tool must take `organizationId` and `storeId` from trusted context, never from model arguments or prompts.
-- `TenantOrgGuard` falls back to first membership when no org header is sent. For AI endpoints, the organization and store must be resolved explicitly and bound to the conversation; the model must not be able to switch store.
+- `TenantOrgGuard` falls back to first membership when no org header is sent. Agent endpoints must not use this fallback. They must resolve the organization from an explicit verified header or the verified session active organization, fail closed when context is missing or conflicting, and bind the store to the conversation. The model must not be able to switch store.
 - Tool args are validated in the inline registry, but the `@aiem/ai-tools` registry's `run()` does not enforce store ownership.
 - No retrieval-content trust boundary: tool outputs are placed directly into model history. Need explicit "data, not instructions" system framing, stripping/limiting free-text fields, and tests for injected instructions in product/order text.
 - AI admin config protects secrets well (encrypted at rest, masked, audit metadata excludes secrets). Reuse this for generation.
@@ -186,7 +188,7 @@ Keep the current stack and extend it. Do not add frameworks.
    - `AgentOrchestratorService`: resolves store context, builds system prompt with safety rules, selects allowed tools from entitlement + capability registry, calls `AiService.generateOrchestrated` with persistent conversation history, handles max rounds, produces structured response.
    - `AgentConversationService`: create/list/get conversations, append messages/tool runs, enforce org/store ownership.
    - `AgentController`: merchant endpoints under `/api/v1/agent/*`.
-   - `AgentUsageService`: records `usage_records` (aiRequests, aiTokens), per-request audit, optional rate limiting using Redis.
+   - `AgentUsageService`: reusable helpers for `usage_records` (aiRequests, aiTokens), per-request audit, and Redis rate limiting. Phase 1 prepares and tests the helpers only. Actual metering and active generation rate limiting start in Phase 4.
 2. **`ai-tools` (shared package refactor)** — unify tool registration.
    - Extend `packages/ai-tools` with `ToolDefinition` (name, description, mode, requiresApproval, inputSchema, capability, execute(context, input)) and a registry that enforces `TenantContext` + `storeId` binding. Move the inline registry from `AiService` into this package or make one registry authoritative.
    - Tools receive a `ToolExecutionContext` built by the orchestrator, not by model args.
@@ -229,15 +231,24 @@ Keep the current stack and extend it. Do not add frameworks.
 Migrations must be forward-only and additive. Do not drop existing tables/data.
 
 ### Phase 1
+- Existing `stores`: add unique index `stores_id_org_uidx` on `(id, organization_id)` for composite foreign key support. Index only; no column or data change.
 - `agent_conversations`:
-  - `id uuid pk`, `organization_id text not null fk`, `store_id uuid not null fk`, `created_by_user_id text fk`, `title text`, `status text` (active/archived), `created_at`, `updated_at`, `last_message_at`.
-  - Index `(organization_id, store_id, updated_at)`.
+  - `id uuid pk`, `organization_id text not null fk`, `store_id uuid not null`, `created_by_user_id text fk`, `title text`, `status text` (active/archived), `created_at`, `updated_at`, `last_message_at`.
+  - Composite FK `(store_id, organization_id)` → `stores(id, organization_id)` on delete cascade. This enforces that the store belongs to the organization.
+  - Unique index `(id, organization_id, store_id)` for child composite foreign keys.
+  - Index `(organization_id, store_id, updated_at)` and `(organization_id, created_by_user_id)`.
 - `agent_messages`:
-  - `id uuid pk`, `conversation_id uuid fk cascade`, `organization_id`, `store_id`, `role` (`user`/`model`/`function`/`system`), `content_json jsonb`, `text text`, `token_usage_json jsonb`, `model`, `created_at`.
-  - Index `(conversation_id, created_at)`.
+  - `id uuid pk`, `conversation_id uuid not null`, `organization_id`, `store_id`, `role` (`user`/`model`/`function`/`system`/`tool`), `content_json jsonb`, `text text`, `token_usage_json jsonb`, `model`, `created_at`.
+  - Composite FK `(conversation_id, organization_id, store_id)` → `agent_conversations(id, organization_id, store_id)` on delete cascade.
+  - Unique index `(id, conversation_id, organization_id, store_id)` for tool-run composite foreign keys.
+  - Index `(conversation_id, created_at)` and `(organization_id, store_id)`.
 - `agent_tool_runs`:
-  - `id uuid pk`, `conversation_id`, `message_id` (nullable), `organization_id`, `store_id`, `tool_name`, `arguments_json jsonb`, `result_json jsonb` (bounded/sanitized), `ok boolean`, `error_code text`, `duration_ms int`, `created_at`.
-No separate AI request log table is added in Phase 1. Usage is recorded in existing `usage_records` (`aiRequests`, `aiTokens`). Per-tool detail is recorded in `agent_tool_runs`. A detailed `ai_request_logs` table stays deferred until an admin/billing need requires it.
+  - `id uuid pk`, `conversation_id uuid not null`, `message_id` (nullable), `organization_id`, `store_id`, `tool_name`, `arguments_json jsonb`, `result_json jsonb` (bounded/sanitized), `ok boolean`, `error_code text`, `duration_ms int`, `created_at`.
+  - Composite FK `(conversation_id, organization_id, store_id)` → `agent_conversations(id, organization_id, store_id)` on delete cascade.
+  - Composite FK `(message_id, conversation_id, organization_id, store_id)` → `agent_messages(id, conversation_id, organization_id, store_id)`. Use `ON DELETE SET NULL` only if it preserves the not-null columns; otherwise use `ON DELETE NO ACTION` and clear `message_id` in application code.
+  - Index `(conversation_id, created_at)` and `(organization_id, store_id, created_at)`.
+Drizzle ORM 0.43 supports composite foreign keys. Verify the generated SQL and test constraint enforcement in PostgreSQL.
+No separate AI request log table is added in Phase 1. No actual AI usage is recorded in Phase 1; the reusable usage helper is prepared for Phase 4. Per-tool detail is stored in `agent_tool_runs`. A detailed `ai_request_logs` table stays deferred until an admin/billing need requires it.
 
 ### Phase 2
 - `customers`: `id uuid pk`, `organization_id`, `store_id`, `external_id`, `email` (encrypted or hashed? store only what is needed; consider masked display), `first_name`/`last_name` optional or display name, `first_order_at`, `last_order_at`, `order_count`, `total_spent_cents`, `currency`, timestamps, unique `(store_id, external_id)`.
@@ -269,12 +280,14 @@ All schema changes generated with `drizzle-kit generate` and applied with `drizz
 ## 6. Proposed API Endpoints
 
 ### Merchant agent (all under `TenantOrgGuard`, `/api/v1/agent`)
-Phase 1 (conversation management only; no generation endpoint):
-- `POST /conversations` — `{ storeId, title? }` → creates a conversation bound to one store. Validates membership, store ownership, and connected/syncing status. No capability gate until Phase 6.
-- `GET /conversations?storeId=&cursor=` — lists conversations in the caller's organization, filtered by store.
+Phase 1 (conversation management only; no generation endpoint and no tool execution endpoint):
+- `POST /conversations` — `{ storeId, title? }` → creates a conversation bound to one store. Requires fail-closed verified organization resolution, validates store ownership, and requires connected/syncing status. No capability gate until Phase 6.
+- `GET /conversations?storeId=&cursor=` — lists conversations in the caller's verified organization, filtered by store.
 - `GET /conversations/:id` — conversation metadata for an owned conversation.
 - `PATCH /conversations/:id` — `{ status: 'archived' }` (archive only; store binding is immutable).
-- `GET /api/v1/ai/tools` (updated) — returns metadata from the unified registry, filtered to allowed read-only tools. The placeholder `store.overview.read` tool is removed.
+- `GET /api/v1/ai/tools` (updated) — returns metadata from the unified registry, filtered to allowed read-only tools. It never executes a tool. The placeholder `store.overview.read` tool is removed.
+- `store.metadata.read` is internal and testable only. It has no public execution endpoint in Phase 1.
+Conversation lifecycle: active → archived (one-way in Phase 1). Disconnected stores block new conversations and Phase 4 turns with 409. Revoked membership denies access immediately. Store deletion and organization deletion cascade to agent rows. No retention job or per-conversation delete endpoint exists in Phase 1; a retention policy is required before Phase 4.
 
 Phase 4 (real data required):
 - `POST /conversations/:id/messages` — `{ message }` → runs an agent turn and returns a structured answer: `{ answer, findings, metrics, comparison, evidence, dataFreshness, limitations, toolCalls summary, usage }`.
@@ -340,10 +353,10 @@ Revision after Phase 0 review: the agent foundation comes first, commerce data n
 
 | Phase | Name | Main outcome |
 | --- | --- | --- |
-| 1 | Secure Agent Foundation | One tool registry, one AI type source, one orchestration path, secure store context, conversation persistence, usage tracking, rate limiting, prompt-injection baseline |
+| 1 | Secure Agent Foundation | One tool registry, one AI type source, one orchestration path, fail-closed secure context, conversation persistence and lifecycle, reusable usage/rate-limit infrastructure (not active), prompt-injection baseline |
 | 2 | Commerce Data Foundation | One WooCommerce sync and ingestion path with reliable upserts, retries, webhooks, and recovery |
 | 3 | Deterministic Analytics Layer | Central metric definitions and calculations with currency, time, missing-data, and freshness rules |
-| 4 | Conversational Business Intelligence | Central BI agent on Gemini with real-data tools, evidence, store-bound conversations, and merchant assistant UI |
+| 4 | Conversational Business Intelligence | Central BI agent on Gemini with real-data tools, evidence, store-bound conversations, merchant assistant UI, active AI metering, and active generation rate limiting |
 | 5 | Advanced Intelligence and Recommendations | Analysis tools, evidence-backed recommendations, approval-based proposals |
 | 6 | Subscription Capability Management | Capability and usage enforcement through existing entitlements |
 | 7 | Proactive Monitoring, Alerts, Notifications and Reports | Rules, scheduled analysis, alert deduplication, notifications, reports |
@@ -355,14 +368,14 @@ The detailed specification is in `docs/ai-agent/PHASE-1-IMPLEMENTATION-SPEC.md`.
 2. Resolve duplicated AI types. Make `packages/types` the single source for provider capabilities, error codes, messages, and usage types. Keep only the provider service contract in the API.
 3. Consolidate orchestration into one `AiService` turn path. Remove the duplicated tool loops in `generateOrchestrated` and `executeToolRoundTrip`.
 4. Fix the stale `ai-config.spec.ts` and `gemini.provider.spec.ts` failures. Remove the tracked compiled `.spec.js/.d.ts/.js.map` files in `apps/api/test` and stop the test build from writing there.
-5. Enforce trusted organization and store context. Resolve organization from the authenticated session and membership. Resolve and validate store ownership on conversation creation and on every tool execution. Never accept organization or store IDs from the model.
-6. Add additive conversation persistence: `agent_conversations`, `agent_messages`, `agent_tool_runs` with one store per conversation and an immutable store binding.
-7. Add basic AI usage recording in existing `usage_records`, Redis-based rate limiting for generation turns, and safe AI logs without prompts, outputs, secrets, or customer personal data.
+5. Enforce trusted organization and store context. Resolve organization only from a verified explicit header or verified session active organization. Fail closed when context is missing, conflicting, or not a verified membership. Do not use the first-membership fallback for agent endpoints. Resolve and validate store ownership on conversation creation and on every tool execution. Never accept organization or store IDs from the model.
+6. Add additive conversation persistence: `agent_conversations`, `agent_messages`, `agent_tool_runs` with one store per conversation and an immutable store binding. Add database-level integrity: a unique index on `stores(id, organization_id)` and composite foreign keys so conversations, messages, and tool runs cannot mix organizations and stores. Define lifecycle rules for disconnected stores, revoked access, archived conversations, deleted stores, and retention.
+7. Prepare reusable usage-recording and Redis rate-limit infrastructure, and safe AI logging helpers without prompts, outputs, secrets, or customer personal data. Do not record actual AI request or token usage in Phase 1. Do not rate-limit any endpoint in Phase 1. Activate the helpers in Phase 4.
 8. Add the prompt-injection baseline: untrusted-data system framing, bounded and sanitized tool results, strict tool argument schemas, and adversarial tests.
-9. Add one controlled read-only tool, `store.metadata.read`, which returns only the authorized store's own metadata (platform, status, currency, timezone, last sync). It validates the registry, ownership, and evidence path without placeholder commerce data.
-10. Tests: unit tests for the registry and sanitizer; API tests for conversation CRUD, store binding, cross-tenant and cross-store denial, usage recording, rate limiting, provider error mapping, max rounds, and prompt injection.
+9. Add one controlled read-only tool, `store.metadata.read`, which returns only the authorized store's own metadata (platform, status, currency, timezone, last sync). It is internally testable only and has no public execution endpoint in Phase 1.
+10. Tests: unit tests for the registry, sanitizer, fail-closed organization resolution, reusable usage/rate-limit helpers, and safe logging; API tests for conversation CRUD, lifecycle, store binding, cross-tenant and cross-store denial, database composite foreign key enforcement, provider error mapping, max rounds, and prompt injection.
 
-Exclusions for Phase 1: no merchant chat endpoint or assistant UI, no answer-generation endpoint, no metrics layer, no commerce sync, no subscription feature gating, no approval execution, no recommendations, and no new frameworks or dependencies.
+Exclusions for Phase 1: no merchant chat endpoint or assistant UI, no generation or answer-generation endpoint, no public tool execution endpoint, no actual AI request/token metering, no active generation rate limiting, no metrics layer, no commerce sync, no subscription feature gating, no approval execution, no recommendations, and no new frameworks or dependencies.
 
 ### Phase 2 — Commerce Data Foundation
 1. Decision gate: write `docs/ai-agent/PHASE-2-SYNC-ARCHITECTURE.md`. Compare plugin push and WooCommerce REST API pull against the existing pairing, store credentials, webhook ingest, and worker queues. Recommend one primary architecture. State why the other is not implemented.
@@ -390,8 +403,9 @@ Risks: the WooCommerce connector is a skeleton; the order model has no breakdown
 3. Enforce one store per conversation. Validate store ownership on every tool execution. Refuse organization or store IDs supplied by the model.
 4. Apply prompt-injection protection to all retrieved store text. Treat retrieved content as untrusted data.
 5. Expose `POST /conversations/:id/messages` and build the minimal merchant assistant UI with store context, message thread, conversation history, suggested questions for available data, evidence cards, and error states.
-6. Tests: 30 or more business questions with frozen fixtures and independently computed expected values; ambiguous questions; missing data; adversarial prompt-injection fixtures; wrong store; cross-tenant denial; provider failures.
-7. Report `docs/ai-agent/PHASE-4-IMPLEMENTATION.md`.
+6. Activate the Phase 1 helpers: record actual `aiRequests` and `aiTokens` per turn in `usage_records`, and apply the Redis rate limiter to generation turns with 429 at the limit and a safe 503 when Redis is unavailable. Expose the tool execution path through the agent turn only, never as a public tool execution route.
+7. Tests: 30 or more business questions with frozen fixtures and independently computed expected values; ambiguous questions; missing data; adversarial prompt-injection fixtures; wrong store; cross-tenant denial; provider failures; active usage metering and rate limiting.
+8. Report `docs/ai-agent/PHASE-4-IMPLEMENTATION.md`.
 
 ### Phase 5 — Advanced Intelligence and Recommendations
 1. Add analysis tools for period comparison, order and volume decomposition, average order value drivers, product contribution, and customer patterns where data permits.
@@ -438,7 +452,7 @@ Add modular capabilities such as forecasting, demand planning, customer segmenta
 3. **Refunds/taxes/shipping**: order model lacks breakdown; metrics must state limitations and avoid profit claims.
 4. **Multi-currency**: mixed-currency stores cannot be summed naively; decide per-store conversation scope (already decided: one store context per conversation) which avoids cross-currency sums; still display one currency.
 5. **Prompt injection**: retrieved text is untrusted; system prompt plus result sanitization plus tests required from Phase 1.
-6. **Usage/billing**: AI calls must increment `usage_records` and enforce `monthlyAiUnits`; otherwise subscription limits are unenforceable.
+6. **Usage/billing**: AI calls must increment `usage_records` and enforce `monthlyAiUnits`; otherwise subscription limits are unenforceable. Phase 1 prepares reusable helpers only; actual metering and active generation rate limiting start in Phase 4.
 7. **Tool registry duplication**: must unify before adding tools or behavior will diverge.
 8. **Test drift**: existing failing AI tests and compiled `.js` files in `apps/api/test` can mask regressions; clean up as part of Phase 1.
 9. **Auth cookie config**: `crossSubDomainCookies` is hardcoded to `.localhost`; production deployment needs environment-aware domain configuration. Not blocking local phases, but note for deployment.
@@ -455,6 +469,7 @@ Add modular capabilities such as forecasting, demand planning, customer segmenta
 - This audit document exists at `docs/ai-agent/PHASE-0-REPOSITORY-AUDIT.md`.
 - The phase plan in Section 9 is revised per the approved architectural decisions.
 - `docs/ai-agent/PHASE-1-IMPLEMENTATION-SPEC.md` defines the exact Phase 1 scope, exclusions, data and API changes, security and testing rules, dependencies, risks, and acceptance criteria.
+- Revision 2 is applied: Phase 1 has no active AI metering, no active generation rate limiting, no public tool execution, fail-closed organization resolution, conversation lifecycle rules, and composite foreign key integrity.
 - No application code, schema, dependencies, or configuration were modified.
 - Inventory, gaps, proposed architecture, DB changes, endpoints, frontend components, testing strategy, risks, and phase plan are documented for review.
 
