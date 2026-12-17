@@ -3,6 +3,8 @@
 Date: 2026-12-17
 Scope: Audit only. No application code, schema, dependency, or configuration changes were made in Phase 0.
 
+Revision: The phase sequence was revised after review of this audit. Phase 1 is now the secure agent foundation only. Commerce data comes next (Phase 2), then deterministic analytics (Phase 3), then merchant-facing conversational BI with real data (Phase 4). See Section 9 and `docs/ai-agent/PHASE-1-IMPLEMENTATION-SPEC.md`.
+
 ---
 
 ## 1. Current Architecture
@@ -194,14 +196,14 @@ Keep the current stack and extend it. Do not add frameworks.
 4. **`commerce/` extensions** — add normalized data ingestion path.
    - `IngestService.processWebhook` (worker) and canonical sync endpoint(s) to upsert products/variants/inventory/orders/order items/customers.
    - Or fetch from WooCommerce REST using store credentials in worker. Recommendation: support both plugin push (canonical API) and worker processing; Phase 2 must define the source of truth.
-5. **`intelligence/`** (Phase 4) — analysis services and recommendation engine built on `MetricsService`.
-6. **`monitoring/`** (Phase 6) — monitoring rules CRUD, scheduler setup, event handlers, alert deduplication, notification dispatch, audit logs.
-7. **`reports/`** (Phase 6) — daily/weekly/monthly report generation and storage.
-8. **`approvals/` extensions** (Phase 4+) — proposal creation from agent, approve/reject endpoints, execution handlers with audit.
+5. **`intelligence/`** (Phase 5) — analysis services and recommendation engine built on `MetricsService`.
+6. **`monitoring/`** (Phase 7) — monitoring rules CRUD, scheduler setup, event handlers, alert deduplication, notification dispatch, audit logs.
+7. **`reports/`** (Phase 7) — daily/weekly/monthly report generation and storage.
+8. **`approvals/` extensions** (Phase 5+) — proposal creation from agent, approve/reject endpoints, execution handlers with audit.
 
 ### 4.2 Provider integration
 - Reuse `AiService` and `GeminiProvider` unchanged.
-- Add a thin `AgentModelGateway` inside `agent/` that calls `AiService.generateWithHistory`/`executeToolRoundTrip` (or a single method) so the agent does not touch provider internals or duplicate tool loop logic. Pick one implementation: consolidate `generateOrchestrated`, `executeToolRoundTrip`, and `generateWithHistory` into one path to avoid divergence.
+- Add a thin gateway inside `agent/` that calls one consolidated `AiService` turn method. Consolidate `generateOrchestrated`, `executeToolRoundTrip`, `generateWithTools`, and `generateWithHistory` into one path in Phase 1 so the agent does not touch provider internals or duplicate tool loop logic.
 - Keep admin AI config as the only credential store.
 
 ### 4.3 Tool registry design
@@ -235,26 +237,26 @@ Migrations must be forward-only and additive. Do not drop existing tables/data.
   - Index `(conversation_id, created_at)`.
 - `agent_tool_runs`:
   - `id uuid pk`, `conversation_id`, `message_id` (nullable), `organization_id`, `store_id`, `tool_name`, `arguments_json jsonb`, `result_json jsonb` (bounded/sanitized), `ok boolean`, `error_code text`, `duration_ms int`, `created_at`.
-- `ai_request_logs` (or reuse `audit_logs` + usage): recommend lightweight table:
-  - `id uuid pk`, `organization_id`, `store_id`, `conversation_id`, `provider`, `model`, `input_tokens`, `output_tokens`, `total_tokens`, `duration_ms`, `status`, `error_code`, `created_at`.
-  - Only if querying/billing requires detail; otherwise record aggregate into `usage_records` plus audit event.
+No separate AI request log table is added in Phase 1. Usage is recorded in existing `usage_records` (`aiRequests`, `aiTokens`). Per-tool detail is recorded in `agent_tool_runs`. A detailed `ai_request_logs` table stays deferred until an admin/billing need requires it.
 
 ### Phase 2
 - `customers`: `id uuid pk`, `organization_id`, `store_id`, `external_id`, `email` (encrypted or hashed? store only what is needed; consider masked display), `first_name`/`last_name` optional or display name, `first_order_at`, `last_order_at`, `order_count`, `total_spent_cents`, `currency`, timestamps, unique `(store_id, external_id)`.
 - `orders.customer_id` nullable fk (`on delete set null`) plus backfill plan.
-- Optional: `analytics_daily_store_metrics` rollup table for fast trends and historical comparisons (per store, per day: gross/net sales, refunds, order count, AOV, new/returning customers, units). Keep raw orders as source; rollups can be rebuilt.
-- If refunds need amounts: add `refund_total_cents`, `discount_total_cents`, `tax_total_cents`, `shipping_total_cents` to `orders` (nullable/default 0) or a `order_refunds` table. Define metrics before adding.
+- Add refund, tax, shipping, or discount fields only if a defined Phase 3 metric needs them and the source provides them.
 
-### Phase 4
+### Phase 3
+- No required schema changes. If performance needs it, add an optional rebuildable `analytics_daily_store_metrics` rollup later. Keep raw orders as the source of truth.
+
+### Phase 5
 - `recommendations`: `id`, `organization_id`, `store_id`, `conversation_id nullable`, `type`, `title`, `description`, `supporting_metrics_json`, `reasoning`, `confidence`, `limitations_json`, `next_steps_json`, `status`, `created_at`.
 - Extend `action_proposals` usage for agent-proposed actions (already has needed core fields).
 
-### Phase 5
+### Phase 6
 - Capability feature keys in plan `limits_json.features` (data change, not schema): `business_analytics`, `product_intelligence`, `inventory_intelligence`, `customer_intelligence`, `sales_trend_analysis`, `growth_recommendations`, `proactive_monitoring`, `advanced_forecasting`, `pricing_intelligence`, `business_reports`, `what_if_analysis`.
 - Possibly add dedicated capability table if plan features become insufficient; start with existing `features[]` and `EntitlementService.checkFeature`.
 - Add optional `analysis_requests` limit fields only if limits cannot map to existing `monthlyAiUnits`; avoid schema churn until needed.
 
-### Phase 6
+### Phase 7
 - `monitoring_rules`: `id`, `organization_id`, `store_id nullable`, `rule_type`, `enabled`, `config_json`, `threshold`, `frequency`, `created_by`, timestamps.
 - `notifications`: `id`, `organization_id`, `store_id`, `user_id nullable`, `type`, `title`, `body`, `data_json`, `read_at`, `created_at`.
 - `alert_dedup` keys or unique index on `(store_id, type, dedup_key, window)`; simplest: add `dedup_key text` and `last_triggered_at` on alerts or separate table.
@@ -267,15 +269,19 @@ All schema changes generated with `drizzle-kit generate` and applied with `drizz
 ## 6. Proposed API Endpoints
 
 ### Merchant agent (all under `TenantOrgGuard`, `/api/v1/agent`)
-- `POST /conversations` — `{ storeId, title? }` → creates conversation bound to store (validates store belongs to org, connected/active, capability/entitlement).
-- `GET /conversations?storeId=&cursor=` — list user's/org's conversations (scoped).
-- `GET /conversations/:id` — conversation with messages and tool evidence.
-- `DELETE /conversations/:id` (or archive).
-- `POST /conversations/:id/messages` — `{ message }` → runs agent turn, returns structured answer: `{ answer, findings, metrics, comparison, evidence, dataFreshness, limitations, recommendations?, toolCalls summary, usage }`.
-- `GET /capabilities` — returns capability availability for current plan (with upgrade info).
-- Phase 4: `POST /analysis/investigate` or handled via conversation tool; `GET /recommendations`.
-- Phase 6: `GET/PATCH /monitoring/settings`, `GET /notifications`, mark read.
-- Approvals: `POST /approvals` (from agent proposal), `POST /approvals/:id/approve|reject`. (Sensitive execution remains approval-gated.)
+Phase 1 (conversation management only; no generation endpoint):
+- `POST /conversations` — `{ storeId, title? }` → creates a conversation bound to one store. Validates membership, store ownership, and connected/syncing status. No capability gate until Phase 6.
+- `GET /conversations?storeId=&cursor=` — lists conversations in the caller's organization, filtered by store.
+- `GET /conversations/:id` — conversation metadata for an owned conversation.
+- `PATCH /conversations/:id` — `{ status: 'archived' }` (archive only; store binding is immutable).
+- `GET /api/v1/ai/tools` (updated) — returns metadata from the unified registry, filtered to allowed read-only tools. The placeholder `store.overview.read` tool is removed.
+
+Phase 4 (real data required):
+- `POST /conversations/:id/messages` — `{ message }` → runs an agent turn and returns a structured answer: `{ answer, findings, metrics, comparison, evidence, dataFreshness, limitations, toolCalls summary, usage }`.
+- Phase 5: `GET /recommendations`; `POST /approvals` from an agent proposal; `POST /approvals/:id/approve|reject`.
+- Phase 6: `GET /capabilities` (plan availability with upgrade info).
+- Phase 7: `GET/PATCH /monitoring/settings`, `GET /notifications`, mark read.
+(Sensitive execution remains approval-gated.)
 
 Admin:
 - Existing `/api/v1/admin/ai/*` unchanged. Optionally add AI usage/summary endpoints later.
@@ -288,7 +294,7 @@ Error contract: 401 unauthenticated, 403 wrong org/store or capability not inclu
 
 Reuse `DashboardShell`, `@aiem/ui`, `apiFetch`, existing alert/approval pages.
 
-Phase 1/3:
+Phase 4 (after real commerce data and metrics exist):
 - `apps/web/src/app/assistant/page.tsx` (or `/chat`) — main conversational workspace.
 - `components/assistant/chat-thread.tsx` — message list (user/model, streaming later if added; start non-streaming).
 - `components/assistant/chat-composer.tsx` — input, send, disabled states, error/retry.
@@ -300,9 +306,9 @@ Phase 1/3:
 - `components/assistant/upgrade-notice.tsx` — capability locked message with upgrade link (display only; backend enforces).
 - Sidebar nav item "Assistant" in `DashboardShell`, gated by connected store.
 
-Phase 4:
+Phase 5:
 - `components/assistant/recommendation-card.tsx` — title, description, evidence, confidence, limitations, next steps, "Propose action" button (creates proposal, not executes).
-- Phase 6:
+- Phase 7:
 - Alerts/notifications page integration; monitoring rules settings UI.
 - Reports page if report history is exposed.
 
@@ -328,65 +334,89 @@ All metrics must state: period (UTC or store timezone), currency, inclusions/exc
 
 ---
 
-## 9. Phase-by-Phase Implementation Plan
+## 9. Revised Phase-by-Phase Implementation Plan
 
-### Phase 1 — Agent Foundation
-1. Refactor/unify tool registry (pick `packages/ai-tools`; migrate `AiService` demo tool; keep one execution path).
-2. Add conversation/message/tool-run schema + migration (additive).
-3. Build `AgentModule`: conversation service, orchestrator, controller, store/org authorization, entitlement gate hook, structured response schema (Zod), error handling, usage recording, basic rate limit via Redis.
-4. Add one controlled read-only tool (`store.overview.summary` or test tool) with store-binding; demo scope not used for merchants.
-5. Merchant endpoints for create/list/get conversation and send message.
-6. Frontend minimal assistant page with store context, thread, suggested question, evidence panel.
-7. Tests: agent init, provider via existing config, conversation CRUD, store binding, cross-tenant denial, tool registry/args/invalid tool, provider error mapping, usage record. Fix/update stale AI specs needed for reliable checks.
-8. Report `docs/ai-agent/PHASE-1-IMPLEMENTATION.md`.
+Revision after Phase 0 review: the agent foundation comes first, commerce data next, then deterministic analytics, then conversational BI with real data. Each phase ends with tests, `docs/ai-agent/PHASE-N-IMPLEMENTATION.md`, and a stop for explicit approval.
 
-Dependencies: existing `AiService`, Gemini provider, auth guards, DB.
-Risks: duplicated orchestration methods; token usage not yet metered; tool loop max rounds; prompt-injection baseline needed here.
+| Phase | Name | Main outcome |
+| --- | --- | --- |
+| 1 | Secure Agent Foundation | One tool registry, one AI type source, one orchestration path, secure store context, conversation persistence, usage tracking, rate limiting, prompt-injection baseline |
+| 2 | Commerce Data Foundation | One WooCommerce sync and ingestion path with reliable upserts, retries, webhooks, and recovery |
+| 3 | Deterministic Analytics Layer | Central metric definitions and calculations with currency, time, missing-data, and freshness rules |
+| 4 | Conversational Business Intelligence | Central BI agent on Gemini with real-data tools, evidence, store-bound conversations, and merchant assistant UI |
+| 5 | Advanced Intelligence and Recommendations | Analysis tools, evidence-backed recommendations, approval-based proposals |
+| 6 | Subscription Capability Management | Capability and usage enforcement through existing entitlements |
+| 7 | Proactive Monitoring, Alerts, Notifications and Reports | Rules, scheduled analysis, alert deduplication, notifications, reports |
+| 8 | Advanced Intelligence Extensions | Forecasting, pricing, segmentation, what-if, anomaly detection, approved actions |
 
-### Phase 2 — Ecommerce Data Intelligence Layer
-1. Define and implement canonical ingest/sync path to populate products, variants, inventory, orders, order items (and customer data) for WooCommerce. Evaluate worker REST pull vs plugin canonical push; keep one source of truth.
-2. Add customer schema + order linkage if needed; explicit forward migrations.
-3. Build metric layer (`packages/analytics` + `MetricsService`) with documented definitions, currency handling, date ranges, refund/discount/tax/shipping treatment, freshness.
-4. Build controlled read tools: orders, order statuses, totals, refunds/cancellations; products, product sales, stock, status; customers, history, purchase counts; inventory, low-stock, out-of-stock. Pagination and data volume caps.
-5. Handle connector/API failures, rate limits, validation, freshness, no sensitive customer exposure.
-6. Tests with fixtures/test data store; verify pagination, dates, metric accuracy, missing data, isolation, failures.
-7. Report `docs/ai-agent/PHASE-2-IMPLEMENTATION.md`.
+### Phase 1 — Secure Agent Foundation
+The detailed specification is in `docs/ai-agent/PHASE-1-IMPLEMENTATION-SPEC.md`.
+1. Unify the AI tool registry in `packages/ai-tools`. Make it the only registry and the only tool execution path. Remove the inline `AiService` tool map, demo tool, and placeholder `store.overview.read` tool.
+2. Resolve duplicated AI types. Make `packages/types` the single source for provider capabilities, error codes, messages, and usage types. Keep only the provider service contract in the API.
+3. Consolidate orchestration into one `AiService` turn path. Remove the duplicated tool loops in `generateOrchestrated` and `executeToolRoundTrip`.
+4. Fix the stale `ai-config.spec.ts` and `gemini.provider.spec.ts` failures. Remove the tracked compiled `.spec.js/.d.ts/.js.map` files in `apps/api/test` and stop the test build from writing there.
+5. Enforce trusted organization and store context. Resolve organization from the authenticated session and membership. Resolve and validate store ownership on conversation creation and on every tool execution. Never accept organization or store IDs from the model.
+6. Add additive conversation persistence: `agent_conversations`, `agent_messages`, `agent_tool_runs` with one store per conversation and an immutable store binding.
+7. Add basic AI usage recording in existing `usage_records`, Redis-based rate limiting for generation turns, and safe AI logs without prompts, outputs, secrets, or customer personal data.
+8. Add the prompt-injection baseline: untrusted-data system framing, bounded and sanitized tool results, strict tool argument schemas, and adversarial tests.
+9. Add one controlled read-only tool, `store.metadata.read`, which returns only the authorized store's own metadata (platform, status, currency, timezone, last sync). It validates the registry, ownership, and evidence path without placeholder commerce data.
+10. Tests: unit tests for the registry and sanitizer; API tests for conversation CRUD, store binding, cross-tenant and cross-store denial, usage recording, rate limiting, provider error mapping, max rounds, and prompt injection.
 
-Risks: connector is a skeleton; current DB lacks real order/product data; refunds/breakdown fields absent; multi-currency aggregation.
+Exclusions for Phase 1: no merchant chat endpoint or assistant UI, no answer-generation endpoint, no metrics layer, no commerce sync, no subscription feature gating, no approval execution, no recommendations, and no new frameworks or dependencies.
 
-### Phase 3 — Conversational Business Intelligence
-1. Intent/period resolution rules; clarification for ambiguous periods/metrics.
-2. System prompt with evidence rules, no fabrication, unavailable-data handling, prompt-injection isolation.
-3. Connect orchestrator to Phase 2 tools and structured answer schema (answer, figures, comparison, explanation, source, freshness, limitations).
-4. Follow-up context from persisted history; conversation context window management.
-5. Frontend answer/evidence cards, suggested questions, follow-ups.
-6. 30+ question test set with independently computed expected values; test wrong assumptions, missing data, ambiguous questions, unauthorized store, provider failures.
-7. Report `docs/ai-agent/PHASE-3-IMPLEMENTATION.md`.
+### Phase 2 — Commerce Data Foundation
+1. Decision gate: write `docs/ai-agent/PHASE-2-SYNC-ARCHITECTURE.md`. Compare plugin push and WooCommerce REST API pull against the existing pairing, store credentials, webhook ingest, and worker queues. Recommend one primary architecture. State why the other is not implemented.
+2. Implement only the chosen primary sync path. Define idempotency keys, initial full synchronization, incremental updates, webhook processing, retries with backoff, failure quarantine, and recovery from missed events (for example, periodic reconciliation against a cursor).
+3. Persist normalized products, variants, inventory, orders, and order items. Add the customer table and `orders.customer_id` when customer identity is required. Add refund, tax, shipping, or discount fields only where a defined metric needs them and the source provides them.
+4. Replace the worker sync and webhook processor stubs. Record `sync_runs` status and surface failures through existing store status and error fields.
+5. Tests with fixtures for first sync, updates, duplicate events, out-of-order events, retries, partial failures, missed-event recovery, rate limits, and cross-store isolation.
+6. Report `docs/ai-agent/PHASE-2-IMPLEMENTATION.md`.
 
-### Phase 4 — Advanced Intelligence and Recommendations
-1. Analysis/investigation tools (period comparison, order/volume/AOV decomposition, product contribution, customer patterns where permitted).
-2. Recommendation engine with mandatory evidence fields; persist recommendations.
-3. Extend approvals to create proposals from agent; approval workflow endpoints (still no unapproved execution).
-4. Tests against known business scenarios.
-5. Report `docs/ai-agent/PHASE-4-IMPLEMENTATION.md`.
+Risks: the WooCommerce connector is a skeleton; the order model has no breakdown fields; customer identity is missing; multi-currency stores exist.
 
-### Phase 5 — Subscription Capability Management
-1. Map capabilities to plan features; data migration/seed for plans without inventing prices (plan pricing changes require approval).
-2. Enforce capability gate in orchestrator/tool registry/controller; AI usage and analysis limits via existing entitlements + `usage_records`; monitoring frequency limits later.
-3. Upgrade messaging in responses and UI; 403 for direct API bypass with clear code.
-4. Tests: plan enforcement, expired/grace, upgrade/downgrade, direct API access.
+### Phase 3 — Deterministic Analytics Layer
+1. Centralize metric calculations in `packages/analytics` (pure functions) and an API `MetricsService` for database queries. Move the `CommerceService` overview calculations onto it so there is one definition.
+2. Define and document in `docs/ai-agent/METRIC-DEFINITIONS.md`: gross revenue, net revenue, order count, average order value, refunds and refund rate, cancellations and cancellation rate, product performance, inventory and days of stock remaining, new and returning customers, repeat purchase rate, and data freshness.
+3. Handle currencies explicitly. Do not sum across currencies. Sum per store or per currency unless a conversion source is approved.
+4. Handle dates and timezones explicitly. Use the store timezone for reporting days and state inclusive/exclusive period boundaries.
+5. Handle missing data explicitly. Distinguish unavailable from zero. Return `null` plus a reason or availability flag when the source data does not exist.
+6. Never calculate or estimate profit or margin without approved cost and expense data.
+7. Tests: fixed fixtures for exact metric values, date and timezone boundaries, zero orders, missing refund breakdown, multi-currency separation, and freshness.
+8. Report `docs/ai-agent/PHASE-3-IMPLEMENTATION.md`. Do not connect the AI to business questions in this phase.
+
+### Phase 4 — Conversational Business Intelligence
+1. Connect the central BI agent to Gemini through the existing provider abstraction and the Phase 1 turn pipeline. Use only Phase 3 metrics and Phase 2 data tools.
+2. Add controlled read tools for orders, products, inventory, and customers, built on `MetricsService`. Require evidence, supporting metrics, reasoning, and confidence for answers and recommendations. State unavailable data and ask for clarification on ambiguous periods or metrics.
+3. Enforce one store per conversation. Validate store ownership on every tool execution. Refuse organization or store IDs supplied by the model.
+4. Apply prompt-injection protection to all retrieved store text. Treat retrieved content as untrusted data.
+5. Expose `POST /conversations/:id/messages` and build the minimal merchant assistant UI with store context, message thread, conversation history, suggested questions for available data, evidence cards, and error states.
+6. Tests: 30 or more business questions with frozen fixtures and independently computed expected values; ambiguous questions; missing data; adversarial prompt-injection fixtures; wrong store; cross-tenant denial; provider failures.
+7. Report `docs/ai-agent/PHASE-4-IMPLEMENTATION.md`.
+
+### Phase 5 — Advanced Intelligence and Recommendations
+1. Add analysis tools for period comparison, order and volume decomposition, average order value drivers, product contribution, and customer patterns where data permits.
+2. Build the recommendation engine. Every recommendation must include supporting metrics, explanation, reasoning, confidence, assumptions, limitations, and next steps. Persist recommendations.
+3. Extend approvals so the agent can propose a sensitive action and the merchant can approve or reject it. Never execute a sensitive action without approval. Record audit entries.
+4. Tests against known business scenarios and evidence requirements.
 5. Report `docs/ai-agent/PHASE-5-IMPLEMENTATION.md`.
 
-### Phase 6 — Proactive Monitoring and Notifications
-1. Monitoring rules schema/API/UI, merchant settings.
-2. Event-driven handlers on normalized webhook processing (stock thresholds, out-of-stock, order changes, refunds).
-3. Scheduled jobs via existing BullMQ workers (repeatable jobs) for daily/weekly/monthly analysis and reports; use existing queue infrastructure.
-4. Deduplication, notification history, failure retries, audit logs, subscription frequency enforcement.
-5. Tests: scheduling, duplicates, failures, freshness, plan limits, notifications.
-6. Report `docs/ai-agent/PHASE-6-IMPLEMENTATION.md`.
+### Phase 6 — Subscription Capability Management
+1. Map BI capabilities to plan feature keys using existing `limits_json.features` and `EntitlementService`. Do not change plan prices; pricing changes need separate approval.
+2. Enforce capability and AI usage limits on the server in the controller, orchestrator, and tool selection. Return 403 or 429 with clear error codes. Keep grace-period behavior consistent with existing entitlements.
+3. Add capability availability and upgrade messaging to responses and the UI.
+4. Tests: plan enforcement, expired and grace states, upgrade and downgrade, direct API bypass, and usage limits.
+5. Report `docs/ai-agent/PHASE-6-IMPLEMENTATION.md`.
 
-### Phase 7 — Advanced Intelligence
-Modular extensions (forecasting, demand, segmentation, pricing, what-if, marketing, anomaly detection, custom reports, approved action execution), each with its own report and tests, only after prior phases are stable.
+### Phase 7 — Proactive Monitoring, Alerts, Notifications and Reports
+1. Add monitoring rules schema, API, and merchant settings UI.
+2. Run event handlers on normalized Phase 2 ingestion events: stock thresholds, out-of-stock, order changes, cancellations, and refunds.
+3. Use existing BullMQ queues and repeatable jobs for scheduled analysis and daily, weekly, and monthly reports. Use the existing worker process.
+4. Add alert deduplication, notification history, failure retries, audit logs, and plan frequency limits.
+5. Tests: scheduling, duplicate suppression, failures, data freshness, plan limits, and notification delivery.
+6. Report `docs/ai-agent/PHASE-7-IMPLEMENTATION.md`.
+
+### Phase 8 — Advanced Intelligence Extensions
+Add modular capabilities such as forecasting, demand planning, customer segmentation, pricing intelligence, what-if analysis, marketing insights, anomaly detection, custom reports, and approved action execution. Add each only after earlier phases are stable, and give each its own tests and report.
 
 ---
 
@@ -403,7 +433,7 @@ Modular extensions (forecasting, demand, segmentation, pricing, what-if, marketi
 
 ## 11. Risks and Dependencies
 
-1. **Data ingestion gap**: without real normalized order/product/customer data, Phase 2/3 cannot be validated on real store data. Must resolve WooCommerce sync path early in Phase 2.
+1. **Data ingestion gap**: without real normalized order/product/customer data, Phase 3/4 cannot be validated on real store data. Phase 2 resolves the WooCommerce sync path first with a written push-versus-pull decision.
 2. **Customer identity**: no customer table or order customer link. Needed for Phase 2 customer tools and Phase 4 retention insights.
 3. **Refunds/taxes/shipping**: order model lacks breakdown; metrics must state limitations and avoid profit claims.
 4. **Multi-currency**: mixed-currency stores cannot be summed naively; decide per-store conversation scope (already decided: one store context per conversation) which avoids cross-currency sums; still display one currency.
@@ -415,13 +445,17 @@ Modular extensions (forecasting, demand, segmentation, pricing, what-if, marketi
 10. **Migration tracking**: ensure deployment applies Drizzle migrations; local DB previously lacked `__drizzle_migrations` and migration 0009 was pending. Add a deployment check.
 11. **No scheduler runtime** yet; BullMQ repeatable jobs need worker process running in deployment.
 12. **Timezones**: stores have a timezone; dashboards currently use UTC day buckets. Agent metrics must define reporting timezone per store and keep it consistent.
+13. **Competing sync paths**: plugin push and REST pull both appear possible. Phase 2 must document the choice and implement one primary path to avoid divergent data.
+14. **Phase order**: the merchant-facing assistant cannot be validated until Phase 2 data and Phase 3 metrics exist. Phase 1 stays backend-focused for this reason.
 
 ---
 
 ## 12. Acceptance Criteria for Phase 0
 
 - This audit document exists at `docs/ai-agent/PHASE-0-REPOSITORY-AUDIT.md`.
+- The phase plan in Section 9 is revised per the approved architectural decisions.
+- `docs/ai-agent/PHASE-1-IMPLEMENTATION-SPEC.md` defines the exact Phase 1 scope, exclusions, data and API changes, security and testing rules, dependencies, risks, and acceptance criteria.
 - No application code, schema, dependencies, or configuration were modified.
 - Inventory, gaps, proposed architecture, DB changes, endpoints, frontend components, testing strategy, risks, and phase plan are documented for review.
 
-Status: Phase 0 complete. Awaiting approval before Phase 1.
+Status: Phase 0 complete. Revised plan and Phase 1 specification prepared. Awaiting approval before Phase 1 implementation.
