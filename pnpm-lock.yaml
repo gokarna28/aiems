@@ -215,6 +215,9 @@ importers:
       '@aiem/ai-tools':
         specifier: workspace:*
         version: link:../../packages/ai-tools
+      '@aiem/analytics':
+        specifier: workspace:*
+        version: link:../../packages/analytics
       '@aiem/auth':
         specifier: workspace:*
         version: link:../../packages/auth
