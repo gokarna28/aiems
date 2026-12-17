@@ -71,6 +71,13 @@
       "when": 1797407867000,
       "tag": "0009_happy_stryfe",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797490160094,
+      "tag": "0010_loose_korath",
+      "breakpoints": true
     }
   ]
 }

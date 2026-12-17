@@ -470,3 +470,32 @@ export type UpdateAdminMemberInput = z.infer<typeof updateAdminMemberSchema>;
 export type UpdatePlatformSettingsInput = z.infer<typeof updatePlatformSettingsSchema>;
 export type UpdateAiConfigInput = z.infer<typeof updateAiConfigSchema>;
 export type SetAiApiKeyInput = z.infer<typeof setAiApiKeySchema>;
+
+export const createAgentConversationSchema = z
+  .object({
+    storeId: z.string().uuid(),
+    title: z.string().trim().min(1).max(120).optional(),
+  })
+  .strict();
+
+export const listAgentConversationsQuerySchema = z.object({
+  storeId: z.string().uuid().optional(),
+  cursor: z.string().trim().max(512).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+
+export const updateAgentConversationSchema = z
+  .object({
+    status: z.literal('archived'),
+  })
+  .strict();
+
+export type CreateAgentConversationInput = z.infer<
+  typeof createAgentConversationSchema
+>;
+export type ListAgentConversationsQuery = z.infer<
+  typeof listAgentConversationsQuerySchema
+>;
+export type UpdateAgentConversationInput = z.infer<
+  typeof updateAgentConversationSchema
+>;

@@ -22,5 +22,10 @@ pnpm-debug.log*
 playwright-report/
 test-results/
 
+# Stale compiled API test files
+apps/api/test/*.spec.js
+apps/api/test/*.spec.js.map
+apps/api/test/*.spec.d.ts
+
 # OS
 .DS_Store

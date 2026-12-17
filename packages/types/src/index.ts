@@ -235,6 +235,7 @@ export type AiProviderErrorCode =
   | 'response_timeout'
   | 'invalid_response'
   | 'safety_blocked'
+  | 'tool_only_response'
   | 'not_configured'
   | 'unknown';
 
@@ -322,6 +323,15 @@ export interface AiGenerationResult {
   usage: AiUsageMetadata;
   durationMs: number;
 }
+
+export type AgentConversationStatus = 'active' | 'archived';
+
+export type AgentMessageRole =
+  | 'user'
+  | 'model'
+  | 'function'
+  | 'system'
+  | 'tool';
 
 export type AiConnectionTestStage = 'model_access' | 'generation';
 

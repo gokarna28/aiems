@@ -4,6 +4,7 @@ import {
   type AiConnectionTestStage,
   type AiGenerationRequest,
   type AiGenerationResult,
+  type AiMessage,
   type AiModelInfo,
   type AiProvider,
   type AiProviderCapabilities,
@@ -11,7 +12,6 @@ import {
   type AiToolCall,
   type AiUsageMetadata,
 } from '../ai-provider.interface';
-import type { AiMessage, AiMessageContent } from '@aiem/types';
 
 export const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 export const GEMINI_CONNECT_TIMEOUT_MS = 10_000;
@@ -234,18 +234,30 @@ function mapGeminiError(
         'invalid_api_key',
         SAFE_MESSAGES.invalid_api_key,
         status,
+        options,
       );
     }
     if (rawText.includes('model') && rawText.includes('not found')) {
-      return new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found, status);
+      return new AiProviderError(
+        'model_not_found',
+        SAFE_MESSAGES.model_not_found,
+        status,
+        options,
+      );
     }
-    return new AiProviderError('invalid_request', SAFE_MESSAGES.invalid_request, status);
+    return new AiProviderError(
+      'invalid_request',
+      SAFE_MESSAGES.invalid_request,
+      status,
+      options,
+    );
   }
   if (status === 401) {
     return new AiProviderError(
       'invalid_api_key',
       SAFE_MESSAGES.invalid_api_key,
       status,
+      options,
     );
   }
   if (status === 403) {
@@ -257,19 +269,31 @@ function mapGeminiError(
         'invalid_api_key',
         SAFE_MESSAGES.invalid_api_key,
         status,
+        options,
       );
     }
     return new AiProviderError(
       'permission_denied',
       SAFE_MESSAGES.permission_denied,
       status,
+      options,
     );
   }
   if (status === 404) {
-    return new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found, status);
+    return new AiProviderError(
+      'model_not_found',
+      SAFE_MESSAGES.model_not_found,
+      status,
+      options,
+    );
   }
   if (status === 408) {
-    return new AiProviderError('connection_timeout', SAFE_MESSAGES.connection_timeout, status);
+    return new AiProviderError(
+      'connection_timeout',
+      SAFE_MESSAGES.connection_timeout,
+      status,
+      options,
+    );
   }
   if (status === 429) {
     const isQuota =
@@ -281,14 +305,30 @@ function mapGeminiError(
         'quota_exceeded',
         SAFE_MESSAGES.quota_exceeded,
         status,
+        options,
       );
     }
-    return new AiProviderError('rate_limited', SAFE_MESSAGES.rate_limited, status);
+    return new AiProviderError(
+      'rate_limited',
+      SAFE_MESSAGES.rate_limited,
+      status,
+      options,
+    );
   }
   if (status >= 500) {
-    return new AiProviderError('provider_unavailable', SAFE_MESSAGES.provider_unavailable, status);
+    return new AiProviderError(
+      'provider_unavailable',
+      SAFE_MESSAGES.provider_unavailable,
+      status,
+      options,
+    );
   }
-  return new AiProviderError('unknown', SAFE_MESSAGES.unknown, status);
+  return new AiProviderError(
+    'unknown',
+    SAFE_MESSAGES.unknown,
+    status,
+    options,
+  );
 }
 
 function buildGeminiContents(
@@ -317,7 +357,9 @@ function buildGeminiMessage(message: AiMessage): Record<string, unknown> {
   if (message.role === 'model') {
     const parts: Array<Record<string, unknown>> = [];
     for (const content of Array.isArray(message.content) ? message.content : [message.content]) {
-      if (content.kind === 'toolCall') {
+      if (content.kind === 'text' && typeof content.text === 'string') {
+        parts.push({ text: content.text });
+      } else if (content.kind === 'toolCall') {
         const toolCallPart: Record<string, unknown> = {
           functionCall: {
             name: content.toolName,
@@ -383,6 +425,7 @@ export class GeminiProvider implements AiProvider {
   readonly capabilities: AiProviderCapabilities = {
     textGeneration: true,
     toolCalling: true,
+    structuredOutput: true,
     modelListing: true,
   };
 
@@ -575,9 +618,8 @@ export class GeminiProvider implements AiProvider {
         { method: 'GET' },
       );
     } catch (error) {
-      const providerError = error instanceof AiProviderError ? error : null;
-      if (providerError?.code === 'model_not_found' && providerError?.status === 404) {
-        throw providerError;
+      if (error instanceof AiProviderError) {
+        throw error;
       }
       throw new AiProviderError('model_not_found', SAFE_MESSAGES.model_not_found);
     }
@@ -675,6 +717,12 @@ export class GeminiProvider implements AiProvider {
     }
 
     if (!text.trim() && toolCalls.length === 0) {
+      if (finishReason === 'MALFORMED_FUNCTION_CALL') {
+        throw new AiProviderError(
+          'tool_only_response',
+          SAFE_MESSAGES.tool_only_response,
+        );
+      }
       throw new AiProviderError('invalid_response', SAFE_MESSAGES.invalid_response);
     }
 
@@ -725,7 +773,7 @@ export class GeminiProvider implements AiProvider {
     return body;
   }
 
-  private async generate(
+  private async requestGeneration(
     apiKey: string,
     request: AiGenerationRequest,
     history: AiMessage[] | null,
@@ -742,38 +790,13 @@ export class GeminiProvider implements AiProvider {
     return this.parseGeneration(data, modelId, startedAt);
   }
 
-  async generateText(
+  async generate(
     apiKey: string,
     request: AiGenerationRequest,
+    history: AiMessage[] | null = null,
   ): Promise<AiGenerationResult> {
     const startedAt = this.now();
-    const { tools, ...requestWithoutTools } = request;
-    return this.generate(apiKey, requestWithoutTools, null, startedAt, false);
-  }
-
-  async generateWithTools(
-    apiKey: string,
-    request: AiGenerationRequest,
-  ): Promise<AiGenerationResult> {
-    if (!request.tools || request.tools.length === 0) {
-      throw new AiProviderError(
-        'invalid_request',
-        'At least one tool declaration is required for tool generation.',
-      );
-    }
-    const startedAt = this.now();
-    const { tools, ...rest } = request;
-    return this.generate(apiKey, rest, null, startedAt, false);
-  }
-
-  async generateWithHistory(
-    apiKey: string,
-    request: AiGenerationRequest,
-    history: AiMessage[],
-  ): Promise<AiGenerationResult> {
-    const startedAt = this.now();
-    const { tools, ...rest } = request;
-    return this.generate(apiKey, rest, history, startedAt, false);
+    return this.requestGeneration(apiKey, request, history, startedAt, false);
   }
 
   async testConnection(
@@ -785,7 +808,7 @@ export class GeminiProvider implements AiProvider {
     try {
       const modelInfo = await this.validateModel(apiKey, model);
       stage = 'generation';
-      const result = await this.generateText(apiKey, {
+      const result = await this.generate(apiKey, {
         model: modelInfo.id,
         prompt: GEMINI_CONNECTION_TEST_PROMPT,
         maxOutputTokens: GEMINI_CONNECTION_TEST_MAX_OUTPUT_TOKENS,

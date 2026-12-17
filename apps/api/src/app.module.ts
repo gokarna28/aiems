@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { InfrastructureModule } from './common/infrastructure.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { AgentModule } from './modules/agent/agent.module';
 import { AiModule } from './modules/ai/ai.module';
 import { ApprovalsModule } from './modules/approvals/approvals.module';
 import { BillingModule } from './modules/billing/billing.module';
@@ -23,6 +24,7 @@ import { WorkspaceModule } from './modules/workspace/workspace.module';
     PairingModule,
     IngestModule,
     AiModule,
+    AgentModule,
     CommerceModule,
     ForagerModule,
     ApprovalsModule,

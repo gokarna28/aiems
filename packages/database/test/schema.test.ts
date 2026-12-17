@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { getTableName } from 'drizzle-orm';
 import {
   actionProposals,
+  agentConversations,
+  agentMessages,
+  agentToolRuns,
   alerts,
   announcements,
   auditLogs,
@@ -37,5 +40,8 @@ describe('@aiem/database schema', () => {
     expect(getTableName(usageRecords)).toBe('usage_records');
     expect(getTableName(announcements)).toBe('announcements');
     expect(getTableName(platformSettings)).toBe('platform_settings');
+    expect(getTableName(agentConversations)).toBe('agent_conversations');
+    expect(getTableName(agentMessages)).toBe('agent_messages');
+    expect(getTableName(agentToolRuns)).toBe('agent_tool_runs');
   });
 });

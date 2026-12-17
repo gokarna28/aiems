@@ -929,7 +929,7 @@ describe('AiService generation guards', () => {
     expect(fetchMock).not.toHaveBeenCalled();
 
     await expect(
-      service.generateWithTools({
+      service.runTurn({
         prompt: 'Hello',
         tools: [{ name: 'tool', description: 'Tool' }],
       }),

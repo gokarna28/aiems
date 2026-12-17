@@ -42,6 +42,7 @@ export const stores = pgTable(
     index('stores_org_idx').on(table.organizationId),
     uniqueIndex('stores_org_domain_uidx').on(table.organizationId, table.domain),
     uniqueIndex('stores_normalized_domain_uidx').on(table.normalizedDomain),
+    uniqueIndex('stores_id_org_uidx').on(table.id, table.organizationId),
   ],
 );
 

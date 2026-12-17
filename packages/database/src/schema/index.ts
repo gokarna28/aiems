@@ -6,3 +6,4 @@ export * from './commerce.js';
 export * from './ops.js';
 export * from './admin.js';
 export * from './ai.js';
+export * from './agent.js';
