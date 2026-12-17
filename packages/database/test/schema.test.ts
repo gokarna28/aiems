@@ -8,12 +8,15 @@ import {
   alerts,
   announcements,
   auditLogs,
+  customers,
   integrationRequestNotes,
   integrationRequests,
   organization,
   platformSettings,
+  storeConnections,
   storeCredentials,
   stores,
+  syncRuns,
   subscriptionPlans,
   subscriptions,
   supportTicketNotes,
@@ -28,6 +31,9 @@ describe('@aiem/database schema', () => {
     expect(getTableName(organization)).toBe('organization');
     expect(getTableName(stores)).toBe('stores');
     expect(getTableName(storeCredentials)).toBe('store_credentials');
+    expect(getTableName(storeConnections)).toBe('store_connections');
+    expect(getTableName(syncRuns)).toBe('sync_runs');
+    expect(getTableName(customers)).toBe('customers');
     expect(getTableName(alerts)).toBe('alerts');
     expect(getTableName(actionProposals)).toBe('action_proposals');
     expect(getTableName(auditLogs)).toBe('audit_logs');

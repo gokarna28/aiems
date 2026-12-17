@@ -490,6 +490,29 @@ export const updateAgentConversationSchema = z
   })
   .strict();
 
+export const woocommerceConnectSchema = z
+  .object({
+    consumerKey: z
+      .string()
+      .trim()
+      .min(8, 'WooCommerce consumer key is too short')
+      .max(255, 'WooCommerce consumer key is too long')
+      .regex(/^[A-Za-z0-9_]+$/, 'WooCommerce consumer key format is invalid'),
+    consumerSecret: z
+      .string()
+      .trim()
+      .min(8, 'WooCommerce consumer secret is too short')
+      .max(255, 'WooCommerce consumer secret is too long')
+      .regex(/^[A-Za-z0-9_]+$/, 'WooCommerce consumer secret format is invalid'),
+  })
+  .strict();
+
+export const triggerSyncSchema = z
+  .object({
+    syncType: z.enum(['full', 'incremental']).default('incremental'),
+  })
+  .strict();
+
 export type CreateAgentConversationInput = z.infer<
   typeof createAgentConversationSchema
 >;
@@ -499,3 +522,7 @@ export type ListAgentConversationsQuery = z.infer<
 export type UpdateAgentConversationInput = z.infer<
   typeof updateAgentConversationSchema
 >;
+export type WooCommerceConnectInput = z.infer<
+  typeof woocommerceConnectSchema
+>;
+export type TriggerSyncInput = z.infer<typeof triggerSyncSchema>;

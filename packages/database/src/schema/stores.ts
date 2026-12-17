@@ -12,6 +12,7 @@ import type {
   ConnectorCapabilities,
   StorePlatform,
   StoreStatus,
+  SyncRunStatus,
 } from '@aiem/types';
 import { organization, user } from './auth.js';
 
@@ -108,13 +109,16 @@ export const syncRuns = pgTable(
       .notNull()
       .references(() => stores.id, { onDelete: 'cascade' }),
     syncType: text('sync_type').notNull(),
-    status: text('status').notNull(),
+    status: text('status').$type<SyncRunStatus>().notNull(),
     itemsProcessed: integer('items_processed').notNull().default(0),
+    detailsJson: jsonb('details_json').$type<Record<string, unknown>>(),
+    errorCode: text('error_code'),
     errorMessage: text('error_message'),
     startedAt: timestamp('started_at').notNull().defaultNow(),
     completedAt: timestamp('completed_at'),
   },
   (table) => [
     index('sync_runs_org_store_idx').on(table.organizationId, table.storeId),
+    index('sync_runs_store_started_idx').on(table.storeId, table.startedAt),
   ],
 );

@@ -370,9 +370,15 @@ importers:
       '@aiem/analytics':
         specifier: workspace:*
         version: link:../../packages/analytics
+      '@aiem/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
       '@aiem/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@aiem/integration-sdk':
+        specifier: workspace:*
+        version: link:../../packages/integration-sdk
       '@aiem/types':
         specifier: workspace:*
         version: link:../../packages/types

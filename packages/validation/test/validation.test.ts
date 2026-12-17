@@ -4,7 +4,9 @@ import {
   createOrganizationSchema,
   createStoreSchema,
   normalizeStoreDomain,
+  triggerSyncSchema,
   webhookEnvelopeSchema,
+  woocommerceConnectSchema,
 } from '../src/index.js';
 
 describe('@aiem/validation', () => {
@@ -80,5 +82,28 @@ describe('@aiem/validation', () => {
       payload: { totalCents: 2500 },
     });
     expect(parsed.schemaVersion).toBe('2026-12-01');
+  });
+
+  it('validates WooCommerce connect and sync trigger schemas', () => {
+    const connect = woocommerceConnectSchema.parse({
+      consumerKey: 'ck_test_12345',
+      consumerSecret: 'cs_test_67890',
+    });
+    expect(connect.consumerKey).toBe('ck_test_12345');
+    expect(() =>
+      woocommerceConnectSchema.parse({
+        consumerKey: 'bad key!',
+        consumerSecret: 'cs_test_67890',
+      }),
+    ).toThrow();
+    expect(() =>
+      woocommerceConnectSchema.parse({
+        consumerKey: 'ck_test_12345',
+        consumerSecret: 'cs_test_67890',
+        extra: true,
+      }),
+    ).toThrow();
+    expect(triggerSyncSchema.parse({}).syncType).toBe('incremental');
+    expect(triggerSyncSchema.parse({ syncType: 'full' }).syncType).toBe('full');
   });
 });

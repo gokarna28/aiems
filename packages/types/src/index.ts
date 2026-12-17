@@ -77,6 +77,7 @@ export type StoreConnectionStatus =
 export type StoreAuthMode =
   | 'manual_api_key'
   | 'woocommerce_plugin'
+  | 'woocommerce_rest'
   | 'shopify_oauth'
   | 'custom_sdk';
 
@@ -86,6 +87,10 @@ export type WebhookEventStatus =
   | 'processed'
   | 'failed'
   | 'ignored';
+
+export type SyncType = 'full' | 'incremental';
+export type SyncRunStatus = 'running' | 'completed' | 'failed';
+export const COMMERCE_SYNC_RECONCILE_INTERVAL_MS = 15 * 60 * 1000;
 
 export interface ConnectorCapabilities {
   readProducts: boolean;

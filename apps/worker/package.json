@@ -11,7 +11,9 @@
   },
   "dependencies": {
     "@aiem/analytics": "workspace:*",
+    "@aiem/auth": "workspace:*",
     "@aiem/database": "workspace:*",
+    "@aiem/integration-sdk": "workspace:*",
     "@aiem/types": "workspace:*",
     "@aiem/validation": "workspace:*",
     "@nestjs/common": "^11.0.12",

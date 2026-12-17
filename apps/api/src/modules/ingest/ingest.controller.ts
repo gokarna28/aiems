@@ -13,6 +13,7 @@ import {
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import type { Request } from 'express';
 import { decryptSecret } from '@aiem/auth/credentials';
 import {
@@ -26,7 +27,10 @@ import {
   type Database,
   webhookEvents,
 } from '@aiem/database';
-import { verifyWebhookSignature } from '@aiem/integration-sdk';
+import {
+  verifyWebhookSignature,
+  verifyWooCommerceWebhookSignature,
+} from '@aiem/integration-sdk';
 import { webhookEnvelopeSchema } from '@aiem/validation';
 import type { ApiEnv } from '../../common/config';
 import { API_ENV, DRIZZLE_DB } from '../../common/infrastructure.module';
@@ -37,6 +41,8 @@ import { WebhookQueueService } from './webhook-queue.service';
 @Controller('api/v1/ingest')
 export class IngestController {
   private readonly logger = new Logger(IngestController.name);
+  private static readonly UUID_RE =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: Database,
@@ -108,7 +114,19 @@ export class IngestController {
     @Headers('x-aiem-signature') signature: string | undefined,
     @Headers('x-aiem-timestamp') timestampHeader: string | undefined,
     @Req() req: RawBodyRequest<Request>,
+    @Headers('x-wc-webhook-signature') wcSignature?: string,
+    @Headers('x-wc-webhook-topic') wcTopic?: string,
+    @Headers('x-wc-webhook-delivery-id') wcDeliveryId?: string,
   ) {
+    if (wcSignature !== undefined || wcTopic !== undefined) {
+      return this.receiveWooCommerceWebhook(
+        storeId,
+        req,
+        wcSignature,
+        wcTopic,
+        wcDeliveryId,
+      );
+    }
     if (!signature || !timestampHeader) {
       throw new UnauthorizedException('Missing webhook signature headers');
     }
@@ -257,6 +275,230 @@ export class IngestController {
       storeId,
       eventId: envelope.eventId,
       eventType: envelope.eventType,
+    };
+  }
+
+  private async receiveWooCommerceWebhook(
+    storeId: string,
+    req: RawBodyRequest<Request>,
+    wcSignature: string | undefined,
+    wcTopic: string | undefined,
+    wcDeliveryId: string | undefined,
+  ) {
+    if (!IngestController.UUID_RE.test(storeId)) {
+      throw new NotFoundException('Store not found');
+    }
+    if (!wcSignature || !wcTopic) {
+      throw new UnauthorizedException(
+        'Missing WooCommerce webhook signature headers',
+      );
+    }
+    if (!req.rawBody || req.rawBody.length === 0) {
+      throw new BadRequestException('Missing webhook request body');
+    }
+
+    const storeRows = await this.db
+      .select({
+        organizationId: stores.organizationId,
+        platform: stores.platform,
+      })
+      .from(stores)
+      .where(eq(stores.id, storeId))
+      .limit(1);
+    const store = storeRows[0];
+    if (!store) {
+      throw new NotFoundException('Store not found');
+    }
+    if (store.platform !== 'woocommerce') {
+      throw new BadRequestException(
+        'WooCommerce webhook endpoint is only available for WooCommerce stores',
+      );
+    }
+    const organizationId = store.organizationId;
+
+    const connectionRows = await this.db
+      .select({
+        webhookSecretEncrypted:
+          storeConnections.woocommerceWebhookSecretEncrypted,
+      })
+      .from(storeConnections)
+      .where(
+        and(
+          eq(storeConnections.organizationId, organizationId),
+          eq(storeConnections.storeId, storeId),
+        ),
+      )
+      .limit(1);
+    const encryptedSecret = connectionRows[0]?.webhookSecretEncrypted;
+    if (!encryptedSecret) {
+      throw new NotFoundException(
+        'WooCommerce webhook is not configured for this store',
+      );
+    }
+
+    let webhookSecret: string;
+    try {
+      webhookSecret = decryptSecret(
+        encryptedSecret,
+        this.env.CREDENTIALS_ENCRYPTION_KEY,
+      );
+    } catch {
+      throw new UnauthorizedException('Invalid webhook signature');
+    }
+
+    const rawPayload = req.rawBody.toString('utf8');
+    const valid = verifyWooCommerceWebhookSignature({
+      payload: rawPayload,
+      signature: wcSignature,
+      secret: webhookSecret,
+    });
+    if (!valid) {
+      throw new UnauthorizedException('Invalid webhook signature');
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawPayload);
+    } catch {
+      throw new BadRequestException('Invalid WooCommerce webhook payload');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new BadRequestException('Invalid WooCommerce webhook payload');
+    }
+    const payload = parsed as Record<string, unknown>;
+
+    const topic = wcTopic.trim().toLowerCase();
+    if (
+      topic.length > 100 ||
+      !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(topic)
+    ) {
+      throw new BadRequestException('Invalid WooCommerce webhook topic');
+    }
+
+    let sourceObjectId: string | null = null;
+    if (
+      typeof payload.id === 'number' &&
+      Number.isInteger(payload.id) &&
+      payload.id > 0
+    ) {
+      sourceObjectId = String(payload.id);
+    } else if (
+      typeof payload.id === 'string' &&
+      /^[1-9]\d*$/.test(payload.id.trim())
+    ) {
+      sourceObjectId = payload.id.trim();
+    }
+    if (!sourceObjectId) {
+      throw new BadRequestException(
+        'WooCommerce webhook payload is missing a valid resource id',
+      );
+    }
+
+    const providedDeliveryId = wcDeliveryId?.trim();
+    const eventId = providedDeliveryId
+      ? providedDeliveryId.slice(0, 200)
+      : `wc_${createHash('sha256').update(rawPayload).digest('hex')}`;
+    const eventType = `woocommerce.${topic}`;
+    const payloadJson: Record<string, unknown> = {
+      provider: 'woocommerce',
+      topic,
+      resourceId: sourceObjectId,
+    };
+    if (typeof payload.type === 'string' && payload.type.trim()) {
+      payloadJson.kind = payload.type.trim().toLowerCase().slice(0, 32);
+    }
+    if (
+      typeof payload.parent_id === 'number' &&
+      Number.isInteger(payload.parent_id) &&
+      payload.parent_id > 0
+    ) {
+      payloadJson.parentId = payload.parent_id;
+    }
+
+    const now = new Date();
+    const inserted = await this.db
+      .insert(webhookEvents)
+      .values({
+        organizationId,
+        storeId,
+        eventId,
+        eventType,
+        schemaVersion: 'woocommerce-webhook-v1',
+        sourceObjectId,
+        occurredAt: now,
+        receivedAt: now,
+        status: 'received',
+        payloadJson,
+        attempts: 0,
+      })
+      .onConflictDoNothing({
+        target: [webhookEvents.storeId, webhookEvents.eventId],
+      })
+      .returning({ id: webhookEvents.id });
+
+    if (inserted.length === 0) {
+      return {
+        accepted: true,
+        duplicate: true,
+        queued: false,
+        provider: 'woocommerce',
+        storeId,
+        eventId,
+        eventType,
+      };
+    }
+
+    const eventRowId = inserted[0]!.id;
+    try {
+      await this.webhookQueue.enqueue({
+        eventRowId,
+        organizationId,
+        storeId,
+        eventId,
+        eventType,
+      });
+      await this.db
+        .update(webhookEvents)
+        .set({ status: 'queued', updatedAt: new Date() })
+        .where(eq(webhookEvents.id, eventRowId));
+    } catch {
+      this.logger.error(
+        `Failed to enqueue WooCommerce webhook event ${eventId} for store ${storeId}`,
+      );
+      try {
+        await this.db
+          .update(webhookEvents)
+          .set({
+            status: 'failed',
+            attempts: sql`${webhookEvents.attempts} + 1`,
+            lastError: 'Webhook queue unavailable.',
+            updatedAt: new Date(),
+          })
+          .where(eq(webhookEvents.id, eventRowId));
+      } catch {
+        this.logger.error(
+          `Failed to mark WooCommerce webhook event ${eventId} as failed`,
+        );
+      }
+      return {
+        accepted: true,
+        duplicate: false,
+        queued: false,
+        provider: 'woocommerce',
+        storeId,
+        eventId,
+        eventType,
+      };
+    }
+
+    return {
+      accepted: true,
+      duplicate: false,
+      queued: true,
+      provider: 'woocommerce',
+      storeId,
+      eventId,
+      eventType,
     };
   }
 }

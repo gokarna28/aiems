@@ -91,6 +91,34 @@ export const inventoryLevels = pgTable(
   ],
 );
 
+export const customers = pgTable(
+  'customers',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
+    storeId: uuid('store_id')
+      .notNull()
+      .references(() => stores.id, { onDelete: 'cascade' }),
+    externalId: text('external_id').notNull(),
+    email: text('email'),
+    firstName: text('first_name'),
+    lastName: text('last_name'),
+    currency: text('currency').notNull().default('USD'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    index('customers_org_store_idx').on(table.organizationId, table.storeId),
+    uniqueIndex('customers_store_ext_uidx').on(
+      table.storeId,
+      table.externalId,
+    ),
+    index('customers_store_email_idx').on(table.storeId, table.email),
+  ],
+);
+
 export const orders = pgTable(
   'orders',
   {
@@ -102,6 +130,9 @@ export const orders = pgTable(
       .notNull()
       .references(() => stores.id, { onDelete: 'cascade' }),
     externalId: text('external_id').notNull(),
+    customerId: uuid('customer_id').references(() => customers.id, {
+      onDelete: 'set null',
+    }),
     orderNumber: text('order_number').notNull(),
     status: text('status').$type<OrderStatus>().notNull().default('pending'),
     financialStatus: text('financial_status')
@@ -121,6 +152,7 @@ export const orders = pgTable(
       table.storeId,
       table.placedAt,
     ),
+    index('orders_customer_idx').on(table.customerId),
     uniqueIndex('orders_store_ext_uidx').on(table.storeId, table.externalId),
   ],
 );

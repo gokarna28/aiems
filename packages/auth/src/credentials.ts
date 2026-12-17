@@ -77,18 +77,28 @@ export function hashPairingCode(input: string): string {
     .digest('hex');
 }
 
+export function generateWebhookSecret(encryptionHexKey: string): {
+  rawWebhookSecret: string;
+  webhookSecretEncrypted: string;
+} {
+  const rawWebhookSecret = `whsec_${randomBytes(24).toString('hex')}`;
+  return {
+    rawWebhookSecret,
+    webhookSecretEncrypted: encryptSecret(
+      rawWebhookSecret,
+      encryptionHexKey,
+    ),
+  };
+}
+
 export function generateStoreCredentials(
   encryptionHexKey: string,
 ): GeneratedStoreCredentials {
   const rawApiKey = `aiem_live_${randomBytes(24).toString('hex')}`;
   const keyPrefix = rawApiKey.slice(0, 16);
   const keyHash = hashApiKey(rawApiKey);
-
-  const rawWebhookSecret = `whsec_${randomBytes(24).toString('hex')}`;
-  const webhookSecretEncrypted = encryptSecret(
-    rawWebhookSecret,
-    encryptionHexKey,
-  );
+  const { rawWebhookSecret, webhookSecretEncrypted } =
+    generateWebhookSecret(encryptionHexKey);
 
   return {
     rawApiKey,

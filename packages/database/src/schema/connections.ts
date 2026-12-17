@@ -38,6 +38,19 @@ export const storeConnections = pgTable(
       .default('pending'),
     externalStoreId: text('external_store_id'),
     scopes: jsonb('scopes').$type<string[]>().notNull().default([]),
+    woocommerceConsumerKeyEncrypted: text(
+      'woocommerce_consumer_key_encrypted',
+    ),
+    woocommerceConsumerSecretEncrypted: text(
+      'woocommerce_consumer_secret_encrypted',
+    ),
+    woocommerceKeyLastFour: text('woocommerce_key_last_four'),
+    woocommerceWebhookSecretEncrypted: text(
+      'woocommerce_webhook_secret_encrypted',
+    ),
+    woocommerceProductsSyncedAt: timestamp('woocommerce_products_synced_at'),
+    woocommerceOrdersSyncedAt: timestamp('woocommerce_orders_synced_at'),
+    woocommerceCustomersSyncedAt: timestamp('woocommerce_customers_synced_at'),
     connectedAt: timestamp('connected_at'),
     lastVerifiedAt: timestamp('last_verified_at'),
     lastError: text('last_error'),

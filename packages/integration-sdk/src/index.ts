@@ -1,6 +1,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { ConnectorCapabilities, StorePlatform } from '@aiem/types';
 
+export * from './woocommerce.js';
+
 export const DEFAULT_PLATFORM_CAPABILITIES: Record<
   StorePlatform,
   ConnectorCapabilities

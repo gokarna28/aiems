@@ -78,6 +78,13 @@
       "when": 1797490160094,
       "tag": "0010_loose_korath",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797492510268,
+      "tag": "0011_phase2_woocommerce_sync",
+      "breakpoints": true
     }
   ]
 }
