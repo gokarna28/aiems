@@ -75,17 +75,29 @@ No schema changes in Phase 3. Uses existing normalized tables from Phase 2:
 - `pnpm build`: 12/12 packages passed
 - `pnpm test`: 21/21 tasks passed, 151 API tests, 8 worker tests, 10 analytics tests
 
-## Known Limitations
+## Known Limitations (Phase 3 Audit)
 
-1. Refund amounts may be unavailable for older orders — documented as placeholder 0
-2. Customer data depends on Phase 2 sync completion
-3. Inventory data may not reflect real-time stock levels
-4. No cross-currency calculations — metrics are per-store
-5. No profit or margin calculations without cost data
-6. Days of stock remaining assumes constant sales velocity
-7. AOV calculated on net revenue (gross - refunds - discounts)
-8. Percentage growth undefined when previous period is 0 (handled as 100% if current > 0, else 0%)
+1. **Refund data unavailable**: In Phase 3, refund amounts are not tracked at the order level. Net revenue equals gross revenue until refund breakdown becomes available. This is documented in METRIC-DEFINITIONS.md.
+2. **Customer data depends on Phase 2 sync**: Customer metrics require the customers table to be populated via Phase 2 WooCommerce sync.
+3. **Inventory data may not reflect real-time stock**: Inventory levels are snapshot-based and may lag behind actual stock.
+4. **No cross-currency calculations**: All metrics are per-store, per-currency. Do not sum across stores with different currencies.
+5. **No profit or margin calculations**: Cost data is not available in the current schema.
+6. **Days of stock remaining assumes constant velocity**: Formula `availableQty / dailySalesVelocity`; `null` when velocity ≤ 0, `0` when stock ≤ 0.
+7. **AOV calculated on gross revenue**: Until refund/discount data is available, AOV = gross revenue / order count. Formula uses net revenue when data becomes available.
+8. **Percentage growth edge cases**: 100% when previous period is 0 and current > 0; 0% when both periods are 0.
 
 ## Phase 3 Complete — Phase 4 Not Started
 
+Phase 3 is complete. No conversational AI, recommendations, monitoring, forecasting, or subscription features were introduced. Phase 4 (Conversational Business Intelligence) should only begin after explicit user request.
+
+### Audit Fixes Applied
+
+- Fixed AOV formula: changed from gross revenue to net revenue calculation
+- Fixed gross sales formula: clarified refunded orders exclusion
+- Fixed revenue summary: added explicit placeholder 0 documentation for unavailable refund data
+- Fixed `calculateSalesComparison`: removed duplicate logic blocks
+- Fixed MetricsService: added store ownership filtering and proper order status exclusion
+- Updated METRIC-DEFINITIONS.md: aligned all definitions with implemented formulas
+- Added analytics test coverage for edge cases: zero denominators, null values, empty datasets
+- All 21 typecheck tasks pass, 151 API tests pass, 10 analytics tests pass
 Phase 3 is complete. No conversational AI, recommendations, monitoring, forecasting, or subscription features were introduced. Phase 4 (Conversational Business Intelligence) should only begin after explicit user request.

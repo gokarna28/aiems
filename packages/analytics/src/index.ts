@@ -91,7 +91,7 @@ export function calculateRevenueSummary(
   const orderCount = orderTotalsCents.length;
   const netRevenueCents = grossRevenueCents - refundCents - discountCents;
   const averageOrderValueCents =
-    orderCount > 0 ? Math.round(grossRevenueCents / orderCount) : 0;
+    orderCount > 0 ? Math.round(netRevenueCents / orderCount) : 0;
 
   return {
     grossRevenueCents,
@@ -207,10 +207,9 @@ export function calculateSalesComparison(
   let percentageChange: number = 0;
   let isGrowth: boolean = false;
 
+  // Handle percentage change with edge cases for zero denominators
   if (previousRevenue > 0) {
-    percentageChange = Math.round(
-      ((currentRevenue - previousRevenue) / previousRevenue) * 100,
-    );
+    percentageChange = Math.round(((currentRevenue - previousRevenue) / previousRevenue) * 100);
     isGrowth = currentRevenue > previousRevenue;
   } else if (currentRevenue > 0 && previousRevenue === 0) {
     percentageChange = 100;
@@ -218,26 +217,18 @@ export function calculateSalesComparison(
   } else if (currentRevenue === 0 && previousRevenue === 0) {
     percentageChange = 0;
     isGrowth = false;
-  } else if (previousRevenue === 0 && currentRevenue === 0) {
+  } else {
+    // previousRevenue === 0 && currentRevenue === 0 (already covered above)
+    // but handle remaining case where previousRevenue < 0 and currentRevenue < 0
     percentageChange = 0;
-    isGrowth = false;
-  }
-
-  // Calculate percentage change safely
-  let pc: number = 0;
-  if (previousRevenue > 0) {
-    pc = Math.round(((currentRevenue - previousRevenue) / previousRevenue) * 100);
-  } else if (currentRevenue > 0 && previousRevenue === 0) {
-    pc = 100;
-  } else if (currentRevenue === 0 && previousRevenue === 0) {
-    pc = 0;
+    isGrowth = currentRevenue > previousRevenue;
   }
 
   return {
     currentPeriod: currentRevenue,
     previousPeriod: previousRevenue,
-    percentageChange: pc,
-    isGrowth: currentRevenue > previousRevenue,
+    percentageChange,
+    isGrowth,
   };
 }
 

@@ -65,7 +65,7 @@ describe('@aiem/analytics', () => {
       refundCents: 500,
       discountCents: 300,
       orderCount: 3,
-      averageOrderValueCents: 2000,
+      averageOrderValueCents: 1733,
     });
   });
 

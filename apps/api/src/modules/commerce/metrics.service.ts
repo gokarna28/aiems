@@ -23,6 +23,7 @@ import {
   orderItems,
   orders,
   products,
+  productVariants,
   customers,
   sql,
   stores,
@@ -98,7 +99,7 @@ export class MetricsService {
       statusRows.map((row) => row.status),
     );
 
-    // Revenue summary with refunds and discounts (from order items)
+    // Revenue summary with refunds and discounts - only include non-cancelled/failed/refunded orders
     const revenueRows = await this.db
       .select({
         totalCents: orders.totalCents,
@@ -106,9 +107,14 @@ export class MetricsService {
         status: orders.status,
       })
       .from(orders)
-      .where(orderScope);
+      .where(
+        and(
+          orderScope,
+          sql`${orders.status} not in ('cancelled', 'refunded', 'failed')`,
+        ),
+      );
 
-    // Calculate revenue summary using analytics - use gross revenue from orders,
+    // Calculate revenue summary using analytics - gross revenue from active orders,
     // and estimate refunds/discounts from order items if available
     const orderTotalsCents = revenueRows.map((r) => r.totalCents);
     const refundCents = revenueRows.length > 0 ? 0 : 0; // placeholder - actual refunds need order_items.refundCents column
@@ -121,30 +127,25 @@ export class MetricsService {
     );
 
     // Build revenue series (last 14 days)
-    const buckets = new Map<number, { revenueCents: number; orderCount: number }>();
+    const buckets = new Map<string, { revenueCents: number; orderCount: number }>();
     for (let i = 13; i >= 0; i -= 1) {
       const day = new Date(now.getTime() - i * DAY_MS)
         .toISOString()
         .slice(0, 10);
-      buckets.set(i, { revenueCents: 0, orderCount: 0 });
+      buckets.set(day, { revenueCents: 0, orderCount: 0 });
     }
     for (const row of revenueRows) {
       if (['cancelled', 'refunded', 'failed'].includes(row.status as string)) continue;
-      const dayIndex = Math.floor(
-        (now.getTime() - new Date(row.placedAt).getTime()) / DAY_MS,
-      );
-      if (buckets.has(dayIndex)) {
-        buckets.set(dayIndex, {
-          revenueCents: (buckets.get(dayIndex)?.revenueCents ?? 0) + row.totalCents,
-          orderCount: (buckets.get(dayIndex)?.orderCount ?? 0) + 1,
-        });
+      const day = new Date(row.placedAt).toISOString().slice(0, 10);
+      const bucket = buckets.get(day);
+      if (bucket) {
+        bucket.revenueCents += row.totalCents;
+        bucket.orderCount += 1;
       }
     }
 
-    const revenueSeries = Array.from(buckets.entries()).map(([, value]) => ({
-      date: new Date(now.getTime() - (value as any)._key * DAY_MS)
-        .toISOString()
-        .slice(0, 10),
+    const revenueSeries = Array.from(buckets.entries()).map(([date, value]) => ({
+      date,
       revenueCents: value.revenueCents,
       orderCount: value.orderCount,
     }));
@@ -211,15 +212,21 @@ export class MetricsService {
     }));
 
     // Customer metrics - using customer table with order links
+    // Only count orders from active stores, excluding cancelled/failed/refunded
+    const customerScope = and(
+      eq(customers.organizationId, ctx.organizationId),
+      inArray(customers.storeId, storeIds),
+    );
+
     const customerRows = await this.db
       .select({
         id: customers.id,
         totalOrders: sql<number>`coalesce(count(${orders.id}), 0)::int`,
-        totalSpendingCents: sql<number>`coalesce(sum(${orders.totalCents}), 0)::int`,
+        totalSpendingCents: sql<number>`coalesce(sum(case when ${orders.status} not in ('cancelled', 'refunded', 'failed') then ${orders.totalCents} else 0 end), 0)::int`,
       })
       .from(customers)
       .leftJoin(orders, eq(orders.customerId, customers.id))
-      .where(eq(customers.organizationId, ctx.organizationId))
+      .where(customerScope)
       .groupBy(customers.id);
 
     const customerMetrics = calculateCustomerMetrics(
@@ -245,6 +252,7 @@ export class MetricsService {
     const latestOrderAt = await this.getLatestOrderDate(orderScope);
     const latestInventoryAt = await this.getLatestInventoryDate(
       inventoryLevels,
+      productVariants,
       products,
       storeIds,
     );
@@ -326,13 +334,15 @@ export class MetricsService {
 
   private async getLatestInventoryDate(
     inventoryLevels: any,
+    productVariants: any,
     products: any,
     storeIds: string[],
   ): Promise<Date | null> {
     const result = await this.db
       .select({ latest: sql<number>`max(${inventoryLevels.updatedAt})` })
       .from(inventoryLevels)
-      .innerJoin(products, eq(products.id, inventoryLevels.variantId))
+      .innerJoin(productVariants, eq(productVariants.id, inventoryLevels.variantId))
+      .innerJoin(products, eq(products.id, productVariants.productId))
       .where(inArray(products.storeId, storeIds));
     return result[0]?.latest ? new Date(result[0].latest) : null;
   }

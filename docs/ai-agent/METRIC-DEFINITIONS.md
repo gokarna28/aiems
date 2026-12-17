@@ -10,9 +10,9 @@ This document defines all business metrics calculated by the centralized analyti
 
 ### Gross Sales
 
-**Definition**: Total revenue from all orders in the period, excluding cancelled and failed orders.
+**Definition**: Total revenue from all orders in the period, excluding cancelled, refunded, and failed orders.
 
-**Formula**: `sum(order.totalCents) for orders where status not in ('cancelled', 'failed')`
+**Formula**: `sum(order.totalCents) for orders where status not in ('cancelled', 'refunded', 'failed')`
 
 **Required Data**: `orders` table with `totalCents` and `status`
 
@@ -20,7 +20,7 @@ This document defines all business metrics calculated by the centralized analyti
 
 **Currency Handling**: Each store has its own currency. Metrics are calculated per-store and not summed across currencies.
 
-**Limitations**: Refunded orders are excluded from gross sales. If refund breakdown is unavailable, refund amounts are documented separately.
+**Limitations**: Refunded orders are excluded from gross sales due to unavailable refund breakdown data. If refund data becomes available, net revenue = gross - refunds - discounts.
 
 ### Net Sales
 
@@ -32,7 +32,7 @@ This document defines all business metrics calculated by the centralized analyti
 
 **Date Attribution**: Same as gross sales
 
-**Limitations**: Refund amounts may not be available for all orders. Document when refund data is incomplete.
+**Limitations**: Refund amounts may not be available for all orders. In Phase 3, refund data is unavailable, so net revenue = gross revenue. When refund data is available, net revenue is calculated by subtracting refund and discount amounts.
 
 ### Refunds
 
@@ -42,19 +42,19 @@ This document defines all business metrics calculated by the centralized analyti
 
 **Required Data**: Order refund information (available from order items or order financial status)
 
-**Limitations**: Not all orders have refund breakdown. When unavailable, note the limitation.
+**Limitations**: Not all orders have refund breakdown. In Phase 3, refund data is unavailable for most orders. When unavailable, net revenue equals gross revenue (no refund subtraction). This is documented as a known limitation.
 
 ### Average Order Value (AOV)
 
-**Definition**: Net revenue divided by number of orders.
+**Definition**: Revenue per order. In Phase 3, calculated as net revenue divided by order count, where net revenue = gross revenue (refund and discount data unavailable).
 
-**Formula**: `netRevenueCents / orderCount`
+**Formula**: `netRevenueCents / orderCount` where net revenue = gross revenue (refund/discount placeholders are 0)
 
-**Required Data**: Net revenue and order count
+**Required Data**: Order totals; refund and discount amounts are not tracked in Phase 3
 
 **Currency Handling**: Single currency per store; do not sum AOV across stores.
 
-**Limitations**: Zero orders result in AOV of 0.
+**Limitations**: Zero orders result in AOV of 0. AOV reflects gross revenue until refund/discount data is available.
 
 ---
 
